@@ -82,7 +82,19 @@ yearPanel.addEventListener('click',e=>{if(e.target.closest('button'))setYearTool
 $('yearReader').addEventListener('pointerdown',e=>{if(!yearPanel.contains(e.target)&&!yearTools.contains(e.target))setYearTools(false);},true);
 const yearBack=goBack;goBack=function(){if($('busy').hidden&&$('dialogLayer').hidden&&$('photoViewer').hidden&&!$('yearReader').hidden&&$('yearReader').classList.contains('year-tools-open')){setYearTools(false);yearTools.focus();return true;}return yearBack();};window.goBack=goBack;
 const dailyOpenYear=openYearbook;openYearbook=function(...args){setYearTools(false);dailyOpenYear(...args);};$('annualCover').onclick=$('openAnnual').onclick=()=>openYearbook();
-const journalYearChrome=updateYearChrome;updateYearChrome=function(){journalYearChrome();const active=$('yearMonths').querySelector('.active');if(active){const left=active.offsetLeft-$('yearMonths').offsetLeft;$('yearMonths').scrollTo({left:left-($('yearMonths').clientWidth-active.clientWidth)/2,behavior:'instant'});}};
+const journalYearChrome=updateYearChrome;
+let centeredMonthTab=null,centeredMonthStripWidth=0;
+updateYearChrome=function(){
+ journalYearChrome();
+ const strip=$('yearMonths'),active=strip.querySelector('.active'),width=strip.clientWidth;
+ if(active===centeredMonthTab&&width===centeredMonthStripWidth)return;
+ centeredMonthTab=active;
+ centeredMonthStripWidth=width;
+ if(active){
+  const left=active.offsetLeft-strip.offsetLeft;
+  strip.scrollTo({left:left-(width-active.clientWidth)/2,behavior:'instant'});
+ }
+};
 // The annual viewer uses the full width behind floating controls. Its tools open
 // on demand; the photograph itself always stays complete and proportional.
 const photoTools=el('div');photoTools.id='journalViewerTools';

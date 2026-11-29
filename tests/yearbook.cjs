@@ -25,8 +25,16 @@ const fs=require('node:fs');const path=require('node:path');
  await openYearTools(p);await p.locator('#yearCoverBack').click();
  await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===0);
  await p.locator('#yearNext').click();await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===1);assert.match(await p.locator('#yearPageLabel').innerText(),/1 月/);
- await p.locator('#yearPrev').click();await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===0);
- await p.locator('#yearMonths [data-month="5"]').click();assert.equal(await p.evaluate(()=>yearEngine.getCurrentPageIndex()),6);assert.equal(await p.locator('.calendar-leaf:visible .has-photo[data-action="day"]').count(),6);
+ await p.locator('#yearPrev').click();await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===0&&!yearEngine.isAnimating());
+ await p.locator('#yearMonths [data-month="5"]').click();
+ await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===6&&yearEngine.isReady());
+ assert.equal(await p.locator('.calendar-leaf:visible .has-photo[data-action="day"]').count(),6);
+ assert.equal(await p.evaluate(()=>{
+  const strip=$('yearMonths');
+  strip.scrollLeft=0;
+  updateYearChrome();
+  return strip.scrollLeft;
+ }),0,'Refreshing the same month leaves a manually scrolled month strip in place');
  await p.locator('.calendar-leaf:visible [data-date="2026-06-12"]').click();await p.waitForSelector('#photoViewer:not([hidden])');assert.match(await p.locator('#fullPhotoTitle').innerText(),/2026/);assert.equal(await p.locator('#fullPhoto').evaluate(n=>getComputedStyle(n).objectFit),'contain');await p.keyboard.press('Escape');
  await p.locator('#yearPageLabel').click();
  const monthList=p.locator('#dayPhotoList'),monthRows=monthList.locator('button');
