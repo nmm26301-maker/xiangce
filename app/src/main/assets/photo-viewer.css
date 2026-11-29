@@ -4,6 +4,8 @@
 .photo-viewer header h2{overflow-wrap:anywhere;text-align:center;font-size:14px}
 .photo-viewport{position:relative;flex:1;min-height:60px;width:100%;overflow:hidden;touch-action:none;isolation:isolate}
 #photoViewport #fullPhoto{display:block;width:100%;height:100%;object-fit:contain;margin:0;max-width:none;flex:none;user-select:none;-webkit-user-drag:none}
+#photoViewport.photo-loading #fullPhoto{visibility:hidden}
+.photo-load-status{position:absolute;z-index:1;top:50%;left:50%;transform:translate(-50%,-50%);padding:8px 14px;border:1px solid #ffffff28;border-radius:16px;background:#19191c;color:#f3eee5;font-size:13px;white-space:nowrap;pointer-events:none}
 .photo-zoom-controls{display:flex;align-items:center;justify-content:center;gap:8px}
 .photo-zoom-controls button{min-width:48px;min-height:48px;padding:6px 10px;border:1px solid #555;border-radius:24px;background:#242426;color:#f3eee5;font-size:16px;touch-action:manipulation}
 .photo-zoom-controls button:last-child{font-size:13px}
@@ -13,6 +15,8 @@
 .photo-viewer .photo-zoom-hint{font-size:12px;color:#bdb5a6;text-align:center;margin:2px 0}
 .photo-viewer .photo-caption{margin:4px auto;max-height:64px;overflow:auto;flex-shrink:0;overflow-wrap:anywhere}
 .photo-viewer footer{gap:22px}
+.photo-viewer-position{display:flex;flex-direction:column;align-items:center;gap:3px;font-variant-numeric:tabular-nums}
+.photo-viewer .photo-viewer-position .play-video{margin:0;padding:6px 12px;white-space:nowrap;font-size:13px}
 .page-image[role=button]{cursor:zoom-in}
 .page-image[role=button]:focus-visible{outline:3px solid #99702d;outline-offset:-4px}
 .photo-viewer button:focus-visible{outline:3px solid #e4c691;outline-offset:2px}

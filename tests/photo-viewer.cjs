@@ -18,17 +18,44 @@ const path=require('node:path');
  assert.equal(await p.evaluate(()=>photoSet[photoAt].src===current().pages[pageIndex].src),true);
  await p.locator('#photoZoomIn').click();await p.waitForFunction(()=>photoZoom.getScale()>1);
  await p.locator('#photoZoomReset').click();await p.waitForFunction(()=>Math.abs(photoZoom.getScale()-1)<.01);
- // A genuine two-finger gesture exercises the vendored pointer-based engine.
  const cdp=await context.newCDPSession(p),box=await p.locator('#photoViewport').boundingBox();
  const cx=box.x+box.width/2,cy=box.y+box.height/2;
+ async function dragPhoto(dx,dy,{cancel=false,followsFinger=false}={}){
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:3,x:cx,y:cy}]});
+  for(let step=1;step<=5;step++){
+   await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{id:3,x:cx+dx*step/5,y:cy+dy*step/5}]});
+  }
+  if(followsFinger)assert.equal(await p.evaluate(()=>Math.sign(parseFloat(fullPhoto.style.translate))),Math.sign(dx));
+  await cdp.send('Input.dispatchTouchEvent',{type:cancel?'touchCancel':'touchEnd',touchPoints:[]});
+ }
+ await dragPhoto(-110,0,{followsFinger:true});
+ assert.equal(await p.evaluate(()=>photoAt),initial+1);
+ await p.waitForFunction(()=>photoZoom?.getScale()===1);
+ await dragPhoto(110,0,{followsFinger:true});
+ assert.equal(await p.evaluate(()=>photoAt),initial);
+ await p.waitForFunction(()=>photoZoom?.getScale()===1);
+ await dragPhoto(0,115);
+ await dragPhoto(-24,0);
+ await dragPhoto(-110,0,{cancel:true,followsFinger:true});
+ assert.equal(await p.evaluate(()=>photoAt),initial,'Vertical, short and canceled touches never switch photos');
+ if(initial===0){
+  await dragPhoto(110,0);
+  assert.equal(await p.evaluate(()=>photoAt),0,'A swipe at the first photo does not wrap');
+ }
+ // A genuine two-finger gesture exercises the vendored pointer-based engine.
  const fingers=d=>[{id:1,x:cx-d,y:cy},{id:2,x:cx+d,y:cy}];
  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:fingers(30)});
  for(let d=40;d<=110;d+=10){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(d)});await p.waitForTimeout(20);}
  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
  await p.waitForFunction(()=>photoZoom.getScale()>1.4);
  const scale=await p.evaluate(()=>photoZoom.getScale());assert.ok(scale<=4);
+ assert.equal(await p.evaluate(()=>photoAt),initial,'A pinch does not switch photos');
  await p.mouse.move(cx,cy);await p.mouse.down();await p.mouse.move(cx+65,cy+40,{steps:8});await p.mouse.up();
  assert.ok(await p.evaluate(()=>Math.abs(photoZoom.getPan().x)>5));
+ const oldPan=await p.evaluate(()=>photoZoom.getPan().x);
+ await dragPhoto(-108,0);
+ assert.equal(await p.evaluate(()=>photoAt),initial,'A drag while zoomed keeps the current photo');
+ assert.ok(await p.evaluate(previous=>Math.abs(photoZoom.getPan().x-previous)>5,oldPan));
  assert.equal(await p.evaluate(()=>pageIndex),initial,'zoom gestures do not turn the book');
  await p.locator('#photoZoomReset').click();await p.waitForFunction(()=>Math.abs(photoZoom.getScale()-1)<.01);
  await p.locator('#fullPhoto').dblclick();await p.waitForFunction(()=>photoZoom.getScale()>2);
@@ -73,5 +100,5 @@ const path=require('node:path');
  await p.locator('#engineInfo').click();assert.match(await p.locator('.viewer-license').first().textContent(),/Permission is hereby granted/);
  await p.keyboard.press('Escape');
  assert.deepEqual(errors,[]);await browser.close();
- console.log('PASS custom/day/timeline photo taps, real pinch + double tap, mouse zoom + pan, reset, viewer-only arrows, original page + focus restoration, keyboard trap, responsive controls, bundled MIT notice.');
+ console.log('PASS photo taps, single-finger swipe with tracking and edge handling, pinch, double tap, touch and mouse pan, viewer-only navigation, original page and focus restoration, responsive controls.');
 })().catch(e=>{console.error(e);process.exit(1)});

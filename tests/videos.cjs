@@ -31,11 +31,24 @@ const fs=require('node:fs'),path=require('node:path');
   const day=page.locator('.calendar-leaf:visible [data-date="2024-06-12"]');assert.match(await day.getAttribute('aria-label'),/1 张照片 · 1 段视频/);assert.equal(await day.locator('.video-badge').count(),1);
   await day.click();await page.waitForSelector('#photoViewer:not([hidden])');assert.equal(await page.locator('#playVideo').isHidden(),true);
   await page.locator('#fullPhotoNext').click();assert.match(await page.locator('#playVideo').innerText(),/1:01/);assert.deepEqual(await page.evaluate(()=>playCalls),[]);
-  await openPhotoTools(page);await page.locator('#playVideo').click();assert.deepEqual(await page.evaluate(()=>playCalls),['device-video-7']);
+  assert.equal(await page.locator('#journalViewerTools').isHidden(),true);
+  assert.equal(await page.locator('#playVideo').isVisible(),true,'Play is immediately available in the annual viewer');
+  await page.locator('#playVideo').click();assert.deepEqual(await page.evaluate(()=>playCalls),['device-video-7']);
   await page.evaluate(()=>onNativeVideoError());assert.match(await page.locator('#toast').innerText(),/未能打开/);
   await page.keyboard.press('Escape');await page.locator('.calendar-leaf:visible [data-date="2024-06-13"]').click();
-  await page.waitForFunction(()=>document.querySelector('#fullPhoto').complete);await openPhotoTools(page);assert.equal(await page.locator('#playVideo').isVisible(),true);await openPhotoTools(page);await page.locator('#playVideo').click();assert.equal(await page.evaluate(()=>playCalls.at(-1)),'device-video-8');
-  await page.keyboard.press('Escape');await openYearTools(page);await page.locator('#monthPhotos').click();assert.match(await page.locator('#dayPhotoList').innerText(),/视频 1:01/);await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.querySelector('#fullPhoto').complete);
+  await openPhotoTools(page);
+  for(const viewport of [{width:320,height:740},{width:844,height:390}]){
+   await page.setViewportSize(viewport);
+   const play=await page.locator('#playVideo').boundingBox(),tools=await page.locator('#journalViewerTools').boundingBox();
+   assert.ok(play&&play.x>=0&&play.x+play.width<=viewport.width&&play.y+play.height<=viewport.height);
+   assert.ok(tools&&tools.y>=0&&tools.y+tools.height<play.y,'The tools panel clears the playback controls');
+  }
+  await page.locator('#playVideo').click();assert.equal(await page.evaluate(()=>playCalls.at(-1)),'device-video-8');
+  await page.setViewportSize({width:390,height:844});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>yearEngine?.isReady()&&yearEngine.getVisiblePages().includes(6));
+  await openYearTools(page);await page.locator('#monthPhotos').click();assert.match(await page.locator('#dayPhotoList').innerText(),/视频 1:01/);await page.keyboard.press('Escape');
   await openYearTools(page);await page.locator('#yearCoverPick').click();await page.locator('#coverPicks button').nth(1).click();await page.waitForSelector('#dialogLayer[hidden]',{state:'attached'});assert.equal(await page.evaluate(()=>state.yearCovers[2024]),'device-video-7');
   await page.locator('#closeYearReader').click();await page.locator('[data-tab="memories"]').click();assert.equal(await page.locator('#todayCard .video-badge').count(),1);
   await page.locator('#todayCard button').click();assert.match(await page.locator('#playVideo').innerText(),/1:00:01/);await page.keyboard.press('Escape');

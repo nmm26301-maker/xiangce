@@ -125,6 +125,17 @@ function updatePhotoViewer(){
  $('playVideo').hidden=!video;
  $('playVideo').textContent='播放视频 · '+durationText(photo.durationMs);
 }
+function movePhotoViewer(offset){
+ const next=photoAt+offset;
+ if($('photoViewer').hidden||next<0||next>=photoSet.length)return false;
+ photoAt=next;
+ updatePhotoViewer();
+ return true;
+}
+function previewedYearMonth(){
+ const date=photoSet[photoAt]?.date;
+ return date?.slice(0,4)===String(selectedYear)?Number(date.slice(5,7)):0;
+}
 function closePhotoViewer(){
  $('photoViewer').hidden=true;
  $('playVideo').hidden=true;
@@ -135,6 +146,15 @@ function closePhotoViewer(){
  const resume=resumePhotoList;
  resumePhotoList=null;
  if($('yearReader').hidden||!$('dialogLayer').hidden)return;
+ const month=previewedYearMonth();
+ if(yearEngine&&month){
+  if(!yearEngine.getVisiblePages().includes(month)){
+   yearEngine.turnToPage(month);
+   updateYearChrome();
+  }
+  // In a landscape spread, the engine may report the left-hand month.
+  state.positions['year:'+selectedYear]=month;
+ }
  if(resume)resume();
  else ($('yearToolsToggle')||$('monthPhotos')).focus();
 }
@@ -176,12 +196,36 @@ yearAutoTurn.setAttribute('aria-pressed','false');
 yearAutoTurn.onclick=toggleAutoTurn;
 $('monthPhotos').parentElement.append(yearAutoTurn);
 $('yearBookFrame').addEventListener('pointerdown',()=>{if(autoTurnEnabled)stopAutoTurn();},{passive:true});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAutoTurn();});window.addEventListener('blur',stopAutoTurn);$('monthPhotos').onclick=showMonthPhotos;$('yearCoverPick').onclick=$('yearChangeCover').onclick=chooseYearCover;$('closePhotoViewer').onclick=closePhotoViewer;$('fullPhotoPrev').onclick=()=>{photoAt--;updatePhotoViewer();};$('fullPhotoNext').onclick=()=>{photoAt++;updatePhotoViewer();};$('yearCoverBack').onclick=()=>{stopAutoTurn();yearEngine.cancelTurn();yearEngine.turnToPage(0);updateYearChrome();};$('createThemeBook').onclick=()=>{switchTab('albums');newBook();};$('viewMyAlbums').onclick=()=>switchTab('albums');
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAutoTurn();});window.addEventListener('blur',stopAutoTurn);$('monthPhotos').onclick=showMonthPhotos;$('yearCoverPick').onclick=$('yearChangeCover').onclick=chooseYearCover;$('closePhotoViewer').onclick=closePhotoViewer;$('fullPhotoPrev').onclick=()=>movePhotoViewer(-1);$('fullPhotoNext').onclick=()=>movePhotoViewer(1);$('yearCoverBack').onclick=()=>{stopAutoTurn();yearEngine.cancelTurn();yearEngine.turnToPage(0);updateYearChrome();};$('createThemeBook').onclick=()=>{switchTab('albums');newBook();};$('viewMyAlbums').onclick=()=>switchTab('albums');
 $('nightMode').onchange=async()=>{state.settings.light=!$('nightMode').checked;applyYearPrefs();await save();};$('reduceMotion').onchange=async()=>{state.settings.reduce=$('reduceMotion').checked;document.body.classList.toggle('reduced',state.settings.reduce);await save();if(!$('yearReader').hidden)mountYearEngine();};
 for(const btn of document.querySelectorAll('[data-tab]'))btn.onclick=()=>switchTab(btn.dataset.tab);
-document.addEventListener('keydown',e=>{if(!someOverlay())return;if(e.key==='Escape'){e.stopImmediatePropagation();goBack();return;}if(!$('dialogLayer').hidden)return;if(!$('photoViewer').hidden){if(e.key==='ArrowRight'||e.key==='ArrowLeft')e.stopImmediatePropagation();if(e.key==='ArrowRight'&&photoAt<photoSet.length-1){e.preventDefault();photoAt++;updatePhotoViewer();}if(e.key==='ArrowLeft'&&photoAt>0){e.preventDefault();photoAt--;updatePhotoViewer();}return;}if(!$('yearReader').hidden){if(e.key==='ArrowRight'){stopAutoTurn();e.preventDefault();yearEngine?.flipNext();}if(e.key==='ArrowLeft'){stopAutoTurn();e.preventDefault();yearEngine?.flipPrev();}}},true);
+document.addEventListener('keydown',e=>{
+ if(!someOverlay())return;
+ if(e.key==='Escape'){e.stopImmediatePropagation();goBack();return;}
+ if(!$('dialogLayer').hidden)return;
+ if(e.key!=='ArrowRight'&&e.key!=='ArrowLeft')return;
+ const forward=e.key==='ArrowRight';
+ e.preventDefault();
+ if(!$('photoViewer').hidden){
+  e.stopImmediatePropagation();
+  movePhotoViewer(forward?1:-1);
+ }else if(!$('yearReader').hidden){
+  stopAutoTurn();
+  if(forward)yearEngine?.flipNext();
+  else yearEngine?.flipPrev();
+ }
+},true);
 function someOverlay(){return !$('yearReader').hidden||!$('photoViewer').hidden;}
-let resizeTimer;window.addEventListener('resize',()=>{if($('yearReader').hidden)return;clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(!$('yearReader').hidden)mountYearEngine();},220);});
+let resizeTimer;
+window.addEventListener('resize',()=>{
+ if($('yearReader').hidden)return;
+ clearTimeout(resizeTimer);
+ resizeTimer=setTimeout(()=>{
+  if($('yearReader').hidden)return;
+  const month=$('photoViewer').hidden?0:previewedYearMonth();
+  mountYearEngine(month?month-1:null);
+ },220);
+});
 $('engineInfo').onclick=()=>{openDialog('开源组件与参考',`<p>翻页引擎：@gullabs/flipbook-core 3.2.2，MPL-2.0。保留上游 StPageFlip MIT 声明。</p><p class="notice">应用界面调用公开 API，未修改引擎几何算法。对应源码和完整许可证随源码包提供，也可在这里导出。</p><label class="field">上游源码地址<input readonly id="engineSourceUrl"></label><button class="secondary" id="exportEngineSource">导出引擎源码与许可证</button>`);$('engineSourceUrl').value='https://github.com/gul-labs/flipbook/tree/3fb7192c02ecca559d67192d15a1479fd7cf3af8';$('exportEngineSource').onclick=async()=>{try{const source=window.EMBEDDED_ENGINE_SOURCE||await fetch('vendor/engine-source.json').then(r=>r.text());if(globalThis.Android?.saveBackup)Android.saveBackup('FlipYear-engine-source.json',source);else{const url=URL.createObjectURL(new Blob([source],{type:'application/json'})),a=el('a');a.href=url;a.download='FlipYear-engine-source.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}}catch{showToast('源码导出失败，请使用配套源码包。',true);}};};
 // The metadata list follows the system chooser's URI order; source images are never modified.
 window.nativePhotoMetadata=[];

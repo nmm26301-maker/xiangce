@@ -2,6 +2,8 @@
 'use strict';
 let photoZoomLimit=4,photoZoom=null,photoViewerFocus=null,photoZoomFrame=0;
 const photoViewport=$('photoViewport'),fullPhoto=$('fullPhoto');
+const photoLoadStatus=$('photoLoadStatus');
+let photoLoadTimer=0;
 function destroyPhotoZoom(){
  cancelAnimationFrame(photoZoomFrame);
  if(photoZoom){photoZoom.destroy();photoZoom.resetStyle();photoZoom=null;}
@@ -26,7 +28,24 @@ function initPhotoZoom(){
  photoZoom=Panzoom(fullPhoto,{minScale:1,maxScale:photoZoomLimit,contain:'outside',panOnlyWhenZoomed:true,pinchAndPan:false,canvas:true,duration:reduced()?0:180});
  photoZoomFrame=requestAnimationFrame(syncPhotoZoom);
 }
-fullPhoto.addEventListener('load',initPhotoZoom);
+function finishPhotoLoading(){
+ clearTimeout(photoLoadTimer);
+ photoViewport.classList.remove('photo-loading');
+ photoLoadStatus.hidden=true;
+}
+function showLoadedPhoto(){
+ if($('photoViewer').hidden||!fullPhoto.complete||!fullPhoto.naturalWidth||fullPhoto.currentSrc!==fullPhoto.src)return;
+ finishPhotoLoading();
+ initPhotoZoom();
+}
+function requestPhotoSource(source){
+ fullPhoto.src=source;
+ // A duplicate or cached photo can already be complete without another load event.
+ if(fullPhoto.complete&&fullPhoto.naturalWidth&&fullPhoto.currentSrc===fullPhoto.src){
+  photoZoomFrame=requestAnimationFrame(showLoadedPhoto);
+ }
+}
+fullPhoto.addEventListener('load',showLoadedPhoto);
 fullPhoto.addEventListener('error',destroyPhotoZoom);
 fullPhoto.addEventListener('panzoomchange',syncPhotoZoom);
 $('photoZoomIn').onclick=()=>photoZoom?.zoomIn({animate:false});
@@ -39,7 +58,6 @@ function togglePhotoZoom(point){
  else photoZoom.zoomToPoint(2.5,point,{animate:false});
 }
 let photoPointerType='mouse';
-photoViewport.addEventListener('pointerdown',e=>photoPointerType=e.pointerType,true);
 photoViewport.addEventListener('dblclick',e=>{e.preventDefault();if(photoPointerType==='mouse')togglePhotoZoom(e);});
 // Pointer Events are also used by the upstream engine. Track maximum displacement,
 // not just release position, so a drag that returns to its origin is never a tap.
@@ -68,15 +86,63 @@ function bindPhotoTap(host,selector,onTap){
   if(e.detail===0&&target?.matches('button,[role="button"]')&&performance.now()-lastPointerAt>500)onTap(target,e);
  });
 }
-let lastPhotoTap=null,photoPointers=new Set();
-photoViewport.addEventListener('pointerdown',e=>{photoPointers.add(e.pointerId);if(photoPointers.size>1)lastPhotoTap=null;},true);
+const photoPointers=new Set();
+let lastPhotoTap=null,photoSwipe=null,photoSwipeReturn=null;
+const canSwipePhoto=()=>!photoZoom||photoZoom.getScale()<=1.01;
+function resetPhotoSwipe(){
+ photoSwipe=null;
+ photoSwipeReturn?.cancel();
+ photoSwipeReturn=null;
+ fullPhoto.style.translate='';
+}
+photoViewport.addEventListener('pointerdown',e=>{
+ photoPointerType=e.pointerType;
+ resetPhotoSwipe();
+ photoPointers.add(e.pointerId);
+ if(photoPointers.size>1){lastPhotoTap=null;return;}
+ if(e.pointerType!=='touch'||!e.isPrimary||!canSwipePhoto()||photoSet.length<2)return;
+ photoSwipe={id:e.pointerId,x:e.clientX,y:e.clientY,width:photoViewport.clientWidth,horizontal:false,offset:0};
+},true);
+photoViewport.addEventListener('pointermove',e=>{
+ const swipe=photoSwipe;
+ if(swipe?.id!==e.pointerId)return;
+ if(!canSwipePhoto()){resetPhotoSwipe();return;}
+ const dx=e.clientX-swipe.x,dy=e.clientY-swipe.y;
+ if(!swipe.horizontal){
+  if(Math.hypot(dx,dy)<10)return;
+  lastPhotoTap=null;
+  if(Math.abs(dx)<Math.abs(dy)*1.25){resetPhotoSwipe();return;}
+  swipe.horizontal=true;
+ }
+ const atEdge=dx>0?photoAt===0:photoAt===photoSet.length-1;
+ swipe.offset=Math.sign(dx)*Math.min(Math.abs(dx)*(atEdge?0.2:1),swipe.width/2);
+ if(!reduced())fullPhoto.style.translate=swipe.offset+'px';
+},true);
 bindPhotoTap(photoViewport,'#fullPhoto',(target,e)=>{
  if(e.pointerType==='mouse'||photoPointers.size>1)return;
  const now=performance.now();
  if(lastPhotoTap&&now-lastPhotoTap.time<320&&Math.hypot(e.clientX-lastPhotoTap.x,e.clientY-lastPhotoTap.y)<30){lastPhotoTap=null;togglePhotoZoom(e);}
  else lastPhotoTap={time:now,x:e.clientX,y:e.clientY};
 });
-for(const type of ['pointerup','pointercancel'])document.addEventListener(type,e=>photoPointers.delete(e.pointerId));
+document.addEventListener('pointerup',e=>{
+ photoPointers.delete(e.pointerId);
+ const swipe=photoSwipe;
+ if(swipe?.id!==e.pointerId)return;
+ resetPhotoSwipe();
+ const dx=e.clientX-swipe.x,dy=e.clientY-swipe.y;
+ const threshold=Math.max(48,Math.min(96,swipe.width*.16));
+ if(swipe.horizontal&&canSwipePhoto()&&Math.abs(dx)>=threshold&&Math.abs(dx)>=Math.abs(dy)*1.25){
+  if(movePhotoViewer(dx<0?1:-1))return;
+ }
+ if(swipe.offset&&!reduced()){
+  photoSwipeReturn=fullPhoto.animate?.([{translate:swipe.offset+'px'},{translate:'0px'}],{duration:145,easing:'ease-out'});
+ }
+});
+document.addEventListener('pointercancel',e=>{
+ if(!photoPointers.delete(e.pointerId))return;
+ lastPhotoTap=null;
+ if(photoSwipe?.id===e.pointerId)resetPhotoSwipe();
+});
 const previewPhoto=showPhoto;
 showPhoto=function(photos,index){
  if(!Array.isArray(photos)||!photos.length||!Number.isInteger(index)||index<0||index>=photos.length)return;
@@ -92,29 +158,34 @@ function fullResolutionPhotoSource(photo){
 }
 const updatePhoto=updatePhotoViewer;
 updatePhotoViewer=function(){
- destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();
+ resetPhotoSwipe();destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();
  updatePhoto();
  const photo=photoSet[photoAt],video=isVideo(photo);
  const previewSource=photo.src,detailedSource=fullResolutionPhotoSource(photo);
- const unavailable=()=>showToast(video?'视频封面不可用，仍可尝试播放。':'照片不可用，请检查授权后重新扫描。',true);
+ const unavailable=()=>{
+  finishPhotoLoading();
+  showToast(video?'视频封面不可用，仍可尝试播放。':'照片不可用，请检查授权后重新扫描。',true);
+ };
+ finishPhotoLoading();
+ photoViewport.classList.add('photo-loading');
+ photoLoadStatus.textContent=video?'正在加载视频封面…':'正在加载照片…';
+ photoLoadTimer=setTimeout(()=>{photoLoadStatus.hidden=false;},180);
  fullPhoto.onerror=detailedSource===previewSource?unavailable:()=>{
   fullPhoto.onerror=unavailable;
-  fullPhoto.src=previewSource;
+  requestPhotoSource(previewSource);
  };
- fullPhoto.src=detailedSource;
  fullPhoto.setAttribute('aria-label',video?'视频封面，可双击缩放':'照片，可双击缩放');
- // A cached image may already be complete when switching between duplicate photos.
- if(fullPhoto.complete&&fullPhoto.naturalWidth)photoZoomFrame=requestAnimationFrame(initPhotoZoom);
+ requestPhotoSource(detailedSource);
 };
 const closePhoto=closePhotoViewer;
 closePhotoViewer=function(){
- destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();closePhoto();lock();
+ finishPhotoLoading();resetPhotoSwipe();destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();closePhoto();lock();
  $('reader').inert=!$('dialogLayer').hidden;
  if(photoViewerFocus?.isConnected&&!photoViewerFocus.closest('[inert]'))photoViewerFocus.focus();
  else if(!$('reader').hidden)$('closeReader').focus();
 };
 $('closePhotoViewer').onclick=closePhotoViewer;
-window.addEventListener('resize',()=>{if(!$('photoViewer').hidden)resetPhotoZoom();});
+window.addEventListener('resize',()=>{if(!$('photoViewer').hidden){resetPhotoSwipe();resetPhotoZoom();}});
 // All photo entry points use the same viewer, including photos without a date.
 const previewPageNode=pageNode;
 pageNode=function(p,index){

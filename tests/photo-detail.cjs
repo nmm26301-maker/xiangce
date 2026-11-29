@@ -9,12 +9,18 @@ const {chromium}=require('playwright'),sharp=require('sharp'),assert=require('no
   const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,deviceScaleFactor:2});
   await context.addInitScript(()=>{window.PhotoMedia={inspectPhoto:()=>{}};});
   const tiles=[],previewRequests=[];let delay=false,unavailable=false;
+  let releaseSlowPreview;
+  const slowPreview=new Promise(resolve=>{releaseSlowPreview=resolve;});
   await context.route('https://flipyear.local/**',async route=>{
    const u=new URL(route.request().url());
    if(u.pathname.startsWith('/custom-media/'))return route.fulfill({body:preview,contentType:'image/jpeg'});
    if(u.pathname.startsWith('/media/')){
     previewRequests.push(u.pathname+u.search);
     if(u.pathname==='/media/102'&&u.searchParams.get('size')==='full')return route.fulfill({status:404});
+    if(u.pathname==='/media/103'){
+     await slowPreview;
+     try{return await route.fulfill({body:preview,contentType:'image/jpeg'});}catch{return;}
+    }
     return route.fulfill({body:preview,contentType:'image/jpeg'});
    }
    if(u.pathname.endsWith('/info'))return route.fulfill({json:{width:6000,height:4000,regionSupported:true}});
@@ -60,6 +66,20 @@ const {chromium}=require('playwright'),sharp=require('sharp'),assert=require('no
   await p.locator('#fullPhotoNext').click();
   await p.waitForFunction(()=>fullPhoto.currentSrc.endsWith('/102?v=1')&&fullPhoto.complete&&fullPhoto.naturalWidth>0);
   assert.deepEqual(previewRequests,['/media/101?v=1&size=full','/media/102?v=1&size=full','/media/102?v=1']);
+  await p.keyboard.press('Escape');
+  await p.evaluate(()=>showPhoto([101,103,104].map(id=>({id:'device-'+id,src:'https://flipyear.local/media/'+id+'?v=1',date:'2026-10-27'})),0));
+  const displayedPhoto=p.locator('#fullPhoto'),loadStatus=p.locator('#photoLoadStatus');
+  await displayedPhoto.waitFor({state:'visible'});
+  await p.locator('#fullPhotoNext').click();
+  await loadStatus.waitFor({state:'visible'});
+  assert.equal(await displayedPhoto.isHidden(),true,'The previous image is hidden while a new one loads');
+  await p.locator('#fullPhotoNext').click();
+  await p.waitForFunction(()=>fullPhoto.currentSrc.includes('/104?')&&fullPhoto.complete&&fullPhoto.naturalWidth>0);
+  releaseSlowPreview();
+  await displayedPhoto.waitFor({state:'visible'});
+  assert.equal(await loadStatus.isHidden(),true);
+  assert.match(await displayedPhoto.evaluate(image=>image.currentSrc),/\/104\?/);
+  assert.equal(await p.locator('#fullPhotoCount').innerText(),'3 / 3');
   await p.keyboard.press('Escape');
   assert.deepEqual(errors,[]);await context.close();
   console.log('PASS default 3D/custom curved mesh; original 6000x4000 region alignment at 1:1, pan, stale cancellation and unavailable-source fallback. Android transport simulated.');

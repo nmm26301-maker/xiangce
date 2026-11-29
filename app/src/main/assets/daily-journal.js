@@ -86,7 +86,7 @@ const journalYearChrome=updateYearChrome;updateYearChrome=function(){journalYear
 // The annual viewer uses the full width behind floating controls. Its tools open
 // on demand; the photograph itself always stays complete and proportional.
 const photoTools=el('div');photoTools.id='journalViewerTools';
-for(const node of [...$('photoViewer').children])if(node.matches('.photo-zoom-controls,.photo-zoom-hint,.photo-caption,.original-actions,.original-status,.photo-detail-controls,#playVideo'))photoTools.append(node);
+for(const node of [...$('photoViewer').children])if(node.matches('.photo-zoom-controls,.photo-zoom-hint,.photo-caption,.original-actions,.original-status,.photo-detail-controls'))photoTools.append(node);
 $('photoViewer').querySelector('footer').before(photoTools);
 const photoMore=el('button','icon');photoMore.id='journalPhotoMore';photoMore.innerHTML=icon('more');photoMore.setAttribute('aria-label','照片操作');photoMore.setAttribute('aria-controls','journalViewerTools');photoMore.setAttribute('aria-expanded','false');
 const photoAdd=el('button','icon');photoAdd.id='addDayPhoto';photoAdd.innerHTML=icon('plus');photoAdd.setAttribute('aria-label','为当天继续添加照片');
