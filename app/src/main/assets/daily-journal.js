@@ -38,6 +38,7 @@ const journalInput=el('input');journalInput.id='journalPhotoInput';journalInput.
 function chooseJournalPhotos(date){
  if(!validPhotoDate(date)){showToast('请选择有效日期',true);return;}
  stopAutoTurn();yearEngine?.cancelTurn();
+ resumePhotoList=null;
  if(!$('photoViewer').hidden)closePhotoViewer();if(!$('dialogLayer').hidden)closeDialog();
  if(globalThis.AlbumMedia?.choosePhotos){busy(true,`为 ${dateText(date)} 选择照片，每批最多 20 张。`);try{AlbumMedia.choosePhotos('day:'+date);}catch{onAlbumMediaError('照片选择器无法打开');}}
  else{browserJournalDate=date;journalInput.value='';journalInput.click();}
@@ -98,7 +99,7 @@ removeDaily.onclick=()=>{
  openDialog('从这一天移除照片？','<p>手机里的源照片保留。应用内副本可稍后清理。</p><div class="dialog-buttons"><button class="secondary" id="keepDailyPhoto">保留</button><button class="primary" id="confirmRemoveDaily">移除</button></div>');
  $('keepDailyPhoto').onclick=closeDialog;$('confirmRemoveDaily').onclick=async()=>{
   const previous=state.dailyPhotos;state.dailyPhotos=previous.filter(x=>x.id!==p.id);
-  if(await save()){closeDialog();closePhotoViewer();refreshJournal(p.date);showToast('已从当天移除');}else state.dailyPhotos=previous;
+  if(await save()){resumePhotoList=null;closeDialog();closePhotoViewer();refreshJournal(p.date);showToast('已从当天移除');}else state.dailyPhotos=previous;
  };
 };
 const journalViewer=showPhoto;showPhoto=function(photos,index){

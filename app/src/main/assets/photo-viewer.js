@@ -94,14 +94,15 @@ const updatePhoto=updatePhotoViewer;
 updatePhotoViewer=function(){
  destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();
  updatePhoto();
- const previewSource=photoSet[photoAt]?.src;
- const detailedSource=fullResolutionPhotoSource(photoSet[photoAt]);
- if(detailedSource!==previewSource){
-  const standardError=fullPhoto.onerror;
-  fullPhoto.onerror=()=>{fullPhoto.onerror=standardError;fullPhoto.src=previewSource;};
-  fullPhoto.src=detailedSource;
- }
- fullPhoto.setAttribute('aria-label',isVideo(photoSet[photoAt])?'视频封面，可双击缩放':'照片，可双击缩放');
+ const photo=photoSet[photoAt],video=isVideo(photo);
+ const previewSource=photo.src,detailedSource=fullResolutionPhotoSource(photo);
+ const unavailable=()=>showToast(video?'视频封面不可用，仍可尝试播放。':'照片不可用，请检查授权后重新扫描。',true);
+ fullPhoto.onerror=detailedSource===previewSource?unavailable:()=>{
+  fullPhoto.onerror=unavailable;
+  fullPhoto.src=previewSource;
+ };
+ fullPhoto.src=detailedSource;
+ fullPhoto.setAttribute('aria-label',video?'视频封面，可双击缩放':'照片，可双击缩放');
  // A cached image may already be complete when switching between duplicate photos.
  if(fullPhoto.complete&&fullPhoto.naturalWidth)photoZoomFrame=requestAnimationFrame(initPhotoZoom);
 };

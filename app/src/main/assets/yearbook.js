@@ -71,12 +71,73 @@ function destroyYearEngine(){stopAutoTurn();yearGeneration++;if(yearEngine){try{
 function openYearbook(year=selectedYear,month=null){selectedYear=year;yearPhotos=recordCatalog().photos.filter(p=>p.date.startsWith(String(year)));({byDate:yearPhotosByDate,monthTotals:yearMonthTotals}=indexYearPhotos(yearPhotos));$('yearReader').hidden=false;document.body.classList.add('lock');$('app').inert=true;document.querySelector('.bottom-nav').inert=true;$('annualReaderTitle').textContent=year+' 年鉴';$('yearMonths').replaceChildren();for(let m=0;m<12;m++){const btn=el('button','month-tab',String(m+1).padStart(2,'0'));btn.setAttribute('aria-label',`跳到${m+1}月`);btn.dataset.month=m;btn.onclick=()=>{stopAutoTurn();if(yearEngine){yearEngine.cancelTurn();yearEngine.turnToPage(m+1);updateYearChrome();}};$('yearMonths').append(btn);}mountYearEngine(month);$('closeYearReader').focus();}
 function mountYearEngine(month=null){if(state.settings.bookRenderer==='webgl'&&typeof mountWebGLYearbook==='function'){mountWebGLYearbook(month);return;}destroyYearEngine();const mount=$('yearBookMount'),size=engineSize();mount.style.minHeight=size.height+'px';for(const n of [createCoverLeaf(),...Array.from({length:12},(_,m)=>createMonthLeaf(m)),createCoverLeaf(true)])mount.append(n);const position=yearStartPage(month);try{yearEngine=new FlipBookEngine.PageFlip(mount,{width:size.width,height:size.height,sizing:'fixed',hardCovers:true,usePortrait:!size.wide,autoSize:true,flippingTime:reduced()?0:state.settings.speed,drawShadow:!reduced(),maxShadowOpacity:.45,allowTouchScroll:false,respectInteractiveContent:false,flipOnClick:'never',respectReducedMotion:true,pageBackground:'#fffdf8'});yearEngine.on('flip',()=>{updateYearChrome();state.positions['year:'+selectedYear]=yearEngine.getCurrentPageIndex();save();});yearEngine.on('changeState',()=>updateYearChrome());yearEngine.on('loaded',()=>updateYearChrome());yearEngine.loadFromHTML(mount.querySelectorAll('.calendar-leaf'));yearEngine.turnToPage(Math.max(0,Math.min(position,13)));updateYearChrome();}catch(err){showToast('翻页引擎加载失败，请关闭后重试。',true);console.error(err);}}
 function updateYearChrome(){if(!yearEngine)return;updateYearFan();const index=yearEngine.getCurrentPageIndex(),visible=yearEngine.getVisiblePages(),months=visible.filter(i=>i>=1&&i<=12);$('yearPageLabel').replaceChildren();$('yearPageLabel').append(el('span',null,months.length?months.map(i=>i+' 月').join(' · '):index===0?'年度封面':'年鉴封底'),el('small',null,months.length?`${selectedYear} / ${months.map(i=>String(i).padStart(2,'0')).join('–')}`:'A YEAR TO REMEMBER'));for(const btn of $('yearMonths').children){const isVisible=months.includes(Number(btn.dataset.month)+1);btn.classList.toggle('active',isVisible);btn.setAttribute('aria-pressed',String(isVisible));}$('yearPrev').disabled=!yearEngine.canTurn('prev');$('yearNext').disabled=!yearEngine.canTurn('next');$('monthPhotos').disabled=!months.length;}
-function closeYearbook(){destroyYearEngine();yearPhotosByDate.clear();yearMonthTotals.fill(0);$('yearReader').hidden=true;$('app').inert=false;document.querySelector('.bottom-nav').inert=false;document.body.classList.remove('lock');renderYearShelf();$('openAnnual').focus();}
+function closeYearbook(){
+ resumePhotoList=null;
+ if(!$('dialogLayer').hidden&&$('dayPhotoList'))closeDialog();
+ destroyYearEngine();yearPhotosByDate.clear();yearMonthTotals.fill(0);$('yearReader').hidden=true;$('app').inert=false;document.querySelector('.bottom-nav').inert=false;document.body.classList.remove('lock');renderYearShelf();$('openAnnual').focus();
+}
 function showMonthPhotos(){stopAutoTurn();if(!yearEngine)return;const months=yearEngine.getVisiblePages().filter(i=>i>=1&&i<=12);const photos=yearPhotos.filter(p=>months.includes(Number(p.date.slice(5,7))));openPhotoList(photos,months.map(m=>m+'月').join(' · ')+'的影像');}
-function openPhotoList(photos,title){openDialog(title,'<div id="dayPhotoList" class="day-photo-list"></div>');if(!photos.length){$('dayPhotoList').append(el('p','muted','这个月还没有照片。添加照片并填写拍摄日期后，会自动出现在日历中。'));return;}for(let i=0;i<photos.length;i++){const p=photos[i],btn=el('button'),im=el('img');im.src=mediaThumbnail(p);im.alt='';const text=el('span',null,p.caption||p.filename||'这一天的照片');text.append(el('small',null,dateText(p.date)+(isVideo(p)?' · 视频 '+durationText(p.durationMs):'')));btn.append(im,text);btn.onclick=()=>{closeDialog();showPhoto(photos,i);};$('dayPhotoList').append(btn);}}
-function showPhoto(photos,index){if(!photos?.length)return;stopAutoTurn();photoSet=photos;photoAt=index;$('photoViewer').hidden=false;document.body.classList.add('lock');$('yearReader').inert=true;$('app').inert=true;document.querySelector('.bottom-nav').inert=true;updatePhotoViewer();$('closePhotoViewer').focus();}
-function updatePhotoViewer(){const p=photoSet[photoAt];$('fullPhoto').src=p.src;$('fullPhoto').alt=isVideo(p)?'视频封面':p.caption||'完整照片';$('fullPhoto').onerror=()=>showToast(isVideo(p)?'视频封面不可用，仍可尝试播放。':'照片不可用，请检查授权后重新扫描。',true);$('fullPhotoTitle').textContent=dateText(p.date);$('fullPhotoCaption').textContent=(p.caption||p.filename||(isVideo(p)?'本地视频':'照片按原比例完整呈现'))+(isVideo(p)?' · '+durationText(p.durationMs):'');$('fullPhotoCount').textContent=(photoAt+1)+' / '+photoSet.length;$('fullPhotoPrev').disabled=photoAt===0;$('fullPhotoNext').disabled=photoAt===photoSet.length-1;$('playVideo').hidden=!isVideo(p);$('playVideo').textContent='播放视频 · '+durationText(p.durationMs);}
-function closePhotoViewer(){$('photoViewer').hidden=true;$('playVideo').hidden=true;$('fullPhoto').removeAttribute('src');$('yearReader').inert=false;const annual=!$('yearReader').hidden;$('app').inert=annual;document.querySelector('.bottom-nav').inert=annual;document.body.classList.toggle('lock',annual);if(annual)$('monthPhotos').focus();}
+let resumePhotoList=null;
+function openPhotoList(photos,title){
+ openDialog(title,'<div id="dayPhotoList" class="day-photo-list"></div>');
+ const opener=$('yearToolsToggle')||returnFocus;
+ returnFocus=opener;
+ const list=$('dayPhotoList');
+ if(!photos.length){
+  list.append(el('p','muted','这个月还没有照片。添加照片并填写拍摄日期后，会自动出现在日历中。'));
+  return;
+ }
+ const rows=document.createDocumentFragment();
+ photos.forEach((photo,index)=>{
+  const button=el('button'),image=el('img');
+  button.type='button';
+  image.alt='';image.loading='lazy';image.decoding='async';image.src=mediaThumbnail(photo);
+  const label=el('span',null,photo.caption||photo.filename||'这一天的照片');
+  label.append(el('small',null,dateText(photo.date)+(isVideo(photo)?' · 视频 '+durationText(photo.durationMs):'')));
+  button.append(image,label);
+  button.onclick=()=>{
+   const scrollTop=list.scrollTop;
+   closeDialog();
+   showPhoto(photos,index);
+   resumePhotoList=()=>{
+    openDialog(title,'');
+    $('dialogBody').append(list);
+    returnFocus=opener;
+    list.scrollTop=scrollTop;
+    const row=list.children[photoAt];
+    row.focus({preventScroll:true});
+    row.scrollIntoView({block:'nearest',inline:'nearest'});
+   };
+  };
+  rows.append(button);
+ });
+ list.append(rows);
+}
+function showPhoto(photos,index){if(!photos?.length)return;resumePhotoList=null;stopAutoTurn();photoSet=photos;photoAt=index;$('photoViewer').hidden=false;document.body.classList.add('lock');$('yearReader').inert=true;$('app').inert=true;document.querySelector('.bottom-nav').inert=true;updatePhotoViewer();$('closePhotoViewer').focus();}
+function updatePhotoViewer(){
+ const photo=photoSet[photoAt],video=isVideo(photo);
+ $('fullPhoto').alt=video?'视频封面':photo.caption||'完整照片';
+ $('fullPhotoTitle').textContent=dateText(photo.date);
+ $('fullPhotoCaption').textContent=(photo.caption||photo.filename||(video?'本地视频':'照片按原比例完整呈现'))+(video?' · '+durationText(photo.durationMs):'');
+ $('fullPhotoCount').textContent=(photoAt+1)+' / '+photoSet.length;
+ $('fullPhotoPrev').disabled=photoAt===0;
+ $('fullPhotoNext').disabled=photoAt===photoSet.length-1;
+ $('playVideo').hidden=!video;
+ $('playVideo').textContent='播放视频 · '+durationText(photo.durationMs);
+}
+function closePhotoViewer(){
+ $('photoViewer').hidden=true;
+ $('playVideo').hidden=true;
+ $('fullPhoto').onerror=null;
+ $('fullPhoto').removeAttribute('src');
+ $('yearReader').inert=false;
+ lock();
+ const resume=resumePhotoList;
+ resumePhotoList=null;
+ if($('yearReader').hidden||!$('dialogLayer').hidden)return;
+ if(resume)resume();
+ else ($('yearToolsToggle')||$('monthPhotos')).focus();
+}
 function chooseYearCover(){
  stopAutoTurn();
  openDialog('选择年度封面','<p class="muted">用这一年的某个瞬间，作为故事的开头。</p><div class="cover-picks" id="coverPicks"></div>');

@@ -8,10 +8,15 @@ const {chromium}=require('playwright'),sharp=require('sharp'),assert=require('no
   const original=await sharp(svg).png().toBuffer(),preview=await sharp(original).resize(640).jpeg({quality:70}).toBuffer();
   const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,deviceScaleFactor:2});
   await context.addInitScript(()=>{window.PhotoMedia={inspectPhoto:()=>{}};});
-  const tiles=[];let delay=false,unavailable=false;
+  const tiles=[],previewRequests=[];let delay=false,unavailable=false;
   await context.route('https://flipyear.local/**',async route=>{
    const u=new URL(route.request().url());
    if(u.pathname.startsWith('/custom-media/'))return route.fulfill({body:preview,contentType:'image/jpeg'});
+   if(u.pathname.startsWith('/media/')){
+    previewRequests.push(u.pathname+u.search);
+    if(u.pathname==='/media/102'&&u.searchParams.get('size')==='full')return route.fulfill({status:404});
+    return route.fulfill({body:preview,contentType:'image/jpeg'});
+   }
    if(u.pathname.endsWith('/info'))return route.fulfill({json:{width:6000,height:4000,regionSupported:true}});
    if(u.pathname.endsWith('/tile')){
     if(unavailable)return route.fulfill({status:404,body:''});
@@ -41,7 +46,22 @@ const {chromium}=require('playwright'),sharp=require('sharp'),assert=require('no
   const v=await p.locator('#photoViewport').boundingBox();await p.mouse.move(v.x+v.width/2,v.y+v.height/2);await p.mouse.down();await p.mouse.move(v.x+v.width/2+60,v.y+v.height/2+30,{steps:8});await p.mouse.up();await p.waitForFunction(()=>!detailCanvas.hidden);assert.notDeepEqual(tiles.at(-1),first);
   delay=true;await p.locator('#photoZoomIn').click();await p.locator('#fullPhotoNext').click();await p.waitForTimeout(500);assert.equal(await p.evaluate(()=>detailCanvas.hidden),true);assert.equal(await p.evaluate(()=>detailInfo),null);assert.match(await p.locator('#photoDetailStatus').innerText(),/压缩照片/);
   await p.locator('#fullPhotoPrev').click();await p.waitForFunction(()=>detailInfo);unavailable=true;await p.locator('#photoOneToOne').click();await p.waitForFunction(()=>$('photoDetailStatus').textContent.includes('暂不可用'));assert.equal(await p.evaluate(()=>detailCanvas.hidden),true);
-  await p.keyboard.press('Escape');assert.equal(await p.evaluate(()=>detailInfo),null);assert.deepEqual(errors,[]);await context.close();
+  await p.keyboard.press('Escape');assert.equal(await p.evaluate(()=>detailInfo),null);
+  const replacedSources=await p.evaluate(()=>{
+   const changes=new MutationObserver(()=>{});
+   changes.observe(fullPhoto,{attributes:true,attributeFilter:['src']});
+   showPhoto([101,102].map(id=>({id:'device-'+id,src:`https://flipyear.local/media/${id}?v=1`,date:'2026-10-27'})),0);
+   const changed=changes.takeRecords().length;
+   changes.disconnect();return changed;
+  });
+  assert.equal(replacedSources,1,'Only the selected image source is assigned');
+  await p.waitForFunction(()=>fullPhoto.complete&&fullPhoto.naturalWidth>0);
+  assert.deepEqual(previewRequests,['/media/101?v=1&size=full']);
+  await p.locator('#fullPhotoNext').click();
+  await p.waitForFunction(()=>fullPhoto.currentSrc.endsWith('/102?v=1')&&fullPhoto.complete&&fullPhoto.naturalWidth>0);
+  assert.deepEqual(previewRequests,['/media/101?v=1&size=full','/media/102?v=1&size=full','/media/102?v=1']);
+  await p.keyboard.press('Escape');
+  assert.deepEqual(errors,[]);await context.close();
   console.log('PASS default 3D/custom curved mesh; original 6000x4000 region alignment at 1:1, pan, stale cancellation and unavailable-source fallback. Android transport simulated.');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});
