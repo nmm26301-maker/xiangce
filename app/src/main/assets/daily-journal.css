@@ -16,6 +16,9 @@
 #yearReader .webgl-book-canvas{border-radius:0}
 #yearReader .year-reader-controls{flex-shrink:0;min-height:56px;margin:0;gap:24px}
 #yearReader .year-page-label{font-size:15px;min-width:100px}
+#yearReader .year-page-label{min-height:48px;padding:5px 10px;border:1px solid var(--line);border-radius:13px;background:var(--soft);color:var(--ink)}
+#yearReader .year-page-label svg{width:15px;height:15px;margin-right:5px;vertical-align:-2px}
+#yearReader .year-page-label:disabled{opacity:1;background:transparent;border-color:transparent}
 #yearReader .year-page-label small{display:none}
 #yearReader .year-reader-hint{flex-shrink:0;font-size:12px;margin:0 0 8px;line-height:1.5}
 #yearReader .year-reader-footer{position:absolute;z-index:12;top:70px;right:12px;width:min(330px,calc(100% - 24px));margin:0;padding:12px;border:1px solid var(--line);border-radius:20px;background:var(--bg);box-shadow:0 12px 40px #0004;gap:8px;display:none;flex-wrap:wrap}
@@ -45,7 +48,7 @@
 #journalViewerTools{display:contents}
 .journal-photo-actions{display:flex;gap:4px;flex-shrink:0}
 #photoViewer.daily-preview{--photo-footer-bottom:max(12px,env(safe-area-inset-bottom));--photo-footer-height:56px;padding:0;background:#000;gap:0}
-#photoViewer.daily-preview:has(.play-video:not([hidden])){--photo-footer-height:84px}
+#photoViewer.daily-preview:has(.play-video:not([hidden])){--photo-footer-height:104px}
 #photoViewer.daily-preview .photo-viewport{position:absolute;inset:0;width:100%;height:100%;min-height:0;z-index:0}
 #photoViewer.daily-preview header{position:absolute;z-index:3;top:max(8px,env(safe-area-inset-top));left:8px;right:8px;gap:8px}
 #photoViewer.daily-preview header h2{flex:1;text-align:left;font-size:13px;text-shadow:0 1px 4px #000}

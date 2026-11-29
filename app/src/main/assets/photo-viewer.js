@@ -179,6 +179,7 @@ updatePhotoViewer=function(){
 };
 const closePhoto=closePhotoViewer;
 closePhotoViewer=function(){
+ if(!$('dialogLayer').hidden&&$('photoPickerGrid'))closePhotoPicker();
  finishPhotoLoading();resetPhotoSwipe();destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();closePhoto();lock();
  $('reader').inert=!$('dialogLayer').hidden;
  if(photoViewerFocus?.isConnected&&!photoViewerFocus.closest('[inert]'))photoViewerFocus.focus();
@@ -186,6 +187,69 @@ closePhotoViewer=function(){
 };
 $('closePhotoViewer').onclick=closePhotoViewer;
 window.addEventListener('resize',()=>{if(!$('photoViewer').hidden){resetPhotoSwipe();resetPhotoZoom();}});
+const openPhotoPickerButton=$('openPhotoPicker');
+function closePhotoPicker(){
+ closeDialog();
+ $('dialogBody').replaceChildren();
+}
+function openPhotoPicker(){
+ if($('photoViewer').hidden||photoSet.length<2||!$('dialogLayer').hidden)return;
+ openPhotoPickerButton.focus({preventScroll:true});
+ openDialog('浏览缩略图',`
+  <div class="photo-picker-pages" id="photoPickerPages" hidden>
+   <button type="button" class="icon" id="photoPickerPrev" aria-label="上一组缩略图">${icon('left')}</button>
+   <select id="photoPickerRange" aria-label="选择缩略图范围"></select>
+   <button type="button" class="icon" id="photoPickerNext" aria-label="下一组缩略图">${icon('right')}</button>
+  </div>
+  <div class="photo-picker-grid" id="photoPickerGrid" role="group" aria-label="照片和视频"></div>`);
+ const grid=$('photoPickerGrid'),range=$('photoPickerRange');
+ const prev=$('photoPickerPrev'),next=$('photoPickerNext');
+ const pageSize=48,pageCount=Math.ceil(photoSet.length/pageSize);
+ for(let page=0;page<pageCount;page++){
+  const end=Math.min((page+1)*pageSize,photoSet.length);
+  const option=el('option',null,`${page*pageSize+1} 至 ${end}`);
+  option.value=page;
+  range.append(option);
+ }
+ $('photoPickerPages').hidden=pageCount===1;
+ function renderPage(page){
+  const first=page*pageSize;
+  const cards=document.createDocumentFragment();
+  photoSet.slice(first,first+pageSize).forEach((photo,offset)=>{
+   const index=first+offset,video=isVideo(photo);
+   const button=el('button','photo-picker-card');
+   button.type='button';
+   button.dataset.photoIndex=index;
+   button.setAttribute('aria-label',`第 ${index+1} 项，${video?'视频':'照片'}，${photo.caption||photo.filename||dateText(photo.date)}`);
+   if(index===photoAt)button.setAttribute('aria-current','true');
+   const thumbnail=el('img');
+   thumbnail.loading='lazy';
+   thumbnail.decoding='async';
+   thumbnail.alt='';
+   thumbnail.onerror=()=>{thumbnail.hidden=true;};
+   thumbnail.src=mediaThumbnail(photo);
+   button.append(thumbnail,el('span','photo-picker-index',String(index+1)));
+   if(video)button.append(el('span','photo-picker-kind','视频'));
+   button.onclick=()=>{closePhotoPicker();selectPhotoViewer(index);};
+   cards.append(button);
+  });
+  grid.replaceChildren(cards);
+  grid.scrollTop=0;
+  range.value=page;
+  const focused=document.activeElement;
+  prev.disabled=page===0;
+  next.disabled=page===pageCount-1;
+  if((focused===prev||focused===next)&&focused.disabled)range.focus();
+ }
+ range.onchange=()=>renderPage(Number(range.value));
+ prev.onclick=()=>renderPage(Number(range.value)-1);
+ next.onclick=()=>renderPage(Number(range.value)+1);
+ renderPage(Math.floor(photoAt/pageSize));
+ const selected=grid.querySelector('[aria-current="true"]');
+ selected.focus({preventScroll:true});
+ selected.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+openPhotoPickerButton.onclick=openPhotoPicker;
 // All photo entry points use the same viewer, including photos without a date.
 const previewPageNode=pageNode;
 pageNode=function(p,index){

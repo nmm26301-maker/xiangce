@@ -17,6 +17,21 @@
 .photo-viewer footer{gap:22px}
 .photo-viewer-position{display:flex;flex-direction:column;align-items:center;gap:3px;font-variant-numeric:tabular-nums}
 .photo-viewer .photo-viewer-position .play-video{margin:0;padding:6px 12px;white-space:nowrap;font-size:13px}
+.photo-picker-toggle{display:flex;justify-content:center;align-items:center;gap:6px;min-height:44px;min-width:68px;padding:4px 9px;border:1px solid #ffffff35;border-radius:12px;background:#1b1b1e;color:#f3eee5;white-space:nowrap}
+.photo-picker-toggle svg{width:16px;height:16px}
+.photo-picker-toggle:disabled{opacity:1;background:none;border-color:transparent;color:#bdb5a6}
+.photo-picker-toggle:disabled svg{display:none}
+.photo-picker-pages{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:12px}
+.photo-picker-pages select{min-width:108px;min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:12px;color:var(--ink)}
+.photo-picker-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-height:min(48dvh,430px);overflow:auto;overscroll-behavior:contain;padding:3px}
+.photo-picker-card{position:relative;display:block;width:100%;aspect-ratio:1;min-width:0;overflow:hidden;padding:0;border:1px solid var(--line);border-radius:9px;background:var(--soft)}
+.photo-picker-card img{display:block;width:100%;height:100%;object-fit:cover}
+.photo-picker-card[aria-current="true"]{outline:2px solid var(--gold);outline-offset:1px}
+.photo-picker-card:focus-visible{outline:2px solid var(--gold);outline-offset:-3px}
+.photo-picker-index,.photo-picker-kind{position:absolute;right:3px;bottom:3px;padding:1px 5px;border-radius:5px;background:#09090acc;color:#fff;font-size:10px;line-height:1.4}
+.photo-picker-kind{right:auto;left:3px;top:3px;bottom:auto}
+@media(max-width:360px){.photo-picker-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-height:500px){.photo-picker-grid{max-height:44dvh}}
 .page-image[role=button]{cursor:zoom-in}
 .page-image[role=button]:focus-visible{outline:3px solid #99702d;outline-offset:-4px}
 .photo-viewer button:focus-visible{outline:3px solid #e4c691;outline-offset:2px}

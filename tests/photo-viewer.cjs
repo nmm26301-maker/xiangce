@@ -96,9 +96,53 @@ const path=require('node:path');
   }
  }
  await p.keyboard.press('Escape');assert.equal(await p.evaluate(()=>document.body.classList.contains('lock')),false);
+ await p.setViewportSize({width:390,height:844});
+ await p.evaluate(()=>{
+  const items=Array.from({length:125},(_,index)=>({
+   id:'thumb-'+index,src:DEMO_PHOTOS[index%DEMO_PHOTOS.length],date:'2026-06-12',kind:index===116?'video':'photo',
+  }));
+  showPhoto(items,52);
+ });
+ await p.waitForFunction(()=>photoZoom);
+ await p.locator('#photoZoomIn').click();
+ const scaleBeforePicker=await p.evaluate(()=>photoZoom.getScale());
+ const pickerButton=p.locator('#openPhotoPicker'),pickerGrid=p.locator('#photoPickerGrid');
+ await pickerButton.click();
+ assert.equal(await pickerGrid.locator('button').count(),48);
+ assert.equal(await p.locator('#photoPickerRange').inputValue(),'1');
+ assert.equal(await pickerGrid.locator('[aria-current="true"]').getAttribute('data-photo-index'),'52');
+ assert.equal(await pickerGrid.locator('[aria-current="true"]').evaluate(n=>n===document.activeElement),true);
+ assert.equal(await pickerGrid.locator('img').first().getAttribute('loading'),'lazy');
+ await p.keyboard.press('Escape');
+ assert.equal(await p.evaluate(()=>document.activeElement.id),'openPhotoPicker');
+ assert.equal(await p.evaluate(()=>photoZoom.getScale()),scaleBeforePicker);
+ await pickerButton.click();await p.locator('#photoPickerNext').click();
+ assert.equal(await pickerGrid.locator('button').count(),29);
+ assert.equal(await p.locator('#photoPickerNext').isDisabled(),true);
+ assert.equal(await p.evaluate(()=>document.activeElement.id),'photoPickerRange');
+ assert.match(await pickerGrid.locator('[data-photo-index="116"]').innerText(),/视频/);
+ for(const viewport of [{width:320,height:740},{width:844,height:390}]){
+  await p.setViewportSize(viewport);
+  const dialog=await p.locator('#dialogLayer .dialog').boundingBox();
+  assert.ok(dialog.x>=0&&dialog.y>=0&&dialog.x+dialog.width<=viewport.width&&dialog.y+dialog.height<=viewport.height);
+ }
+ await pickerGrid.locator('[data-photo-index="124"]').click();
+ assert.equal(await p.locator('#fullPhotoCount').innerText(),'125 / 125');
+ assert.equal(await p.locator('#fullPhotoNext').isDisabled(),true);
+ await p.waitForFunction(()=>photoZoom?.getScale()===1);
+ await pickerButton.click();await p.locator('#photoPickerRange').selectOption('0');
+ await pickerGrid.locator('[data-photo-index="0"]').click();
+ assert.equal(await p.locator('#fullPhotoCount').innerText(),'1 / 125');
+ await pickerButton.click();await p.evaluate(()=>closePhotoViewer());
+ assert.equal(await p.locator('#dialogLayer').isHidden(),true);
+ assert.equal(await p.locator('#photoViewer').isHidden(),true);
+ await p.evaluate(()=>showPhoto([{id:'only-photo',date:'2026-06-12',src:DEMO_PHOTOS[0]}],0));
+ assert.equal(await pickerButton.isDisabled(),true);
+ await p.keyboard.press('Escape');
+ await p.setViewportSize({width:390,height:844});
  await p.locator('[data-tab="settings"]').click();await p.locator('#nightMode').uncheck();
  await p.locator('#engineInfo').click();assert.match(await p.locator('.viewer-license').first().textContent(),/Permission is hereby granted/);
  await p.keyboard.press('Escape');
  assert.deepEqual(errors,[]);await browser.close();
- console.log('PASS photo taps, single-finger swipe with tracking and edge handling, pinch, double tap, touch and mouse pan, viewer-only navigation, original page and focus restoration, responsive controls.');
+ console.log('PASS photo gestures, bounded thumbnail pages with direct photo selection, zoom and focus restoration after dismissal, single-photo controls, responsive layout.');
 })().catch(e=>{console.error(e);process.exit(1)});
