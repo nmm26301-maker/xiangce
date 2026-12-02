@@ -319,6 +319,7 @@ const MONTH_COLORS=['#8f614d','#986578','#6a8869','#6a8694','#887a4b','#438e80',
 let selectedYear=null,yearEngine=null,yearPhotos=[],yearList=[],galleryPending=null,galleryRunning=false,photoSet=[],photoAt=0,yearGeneration=0;
 let autoTurnTimer=null,autoTurnEnabled=false;
 let yearPhotosByDate=new Map(),yearMonthTotals=Array(12).fill(0);
+let mountedYearWidth=0,mountedYearHeight=0,yearResizeTimer=0,yearWidthChangedInPreview=false;
 function indexYearPhotos(photos){
  const byDate=new Map(),monthTotals=Array(12).fill(0);
  for(const photo of photos){
@@ -383,7 +384,37 @@ function createMonthLeaf(month){const root=el('div','calendar-leaf');root.datase
 function engineSize(){const frame=$('yearBookFrame'),wide=innerWidth>=800,availableW=frame.clientWidth-16,availableH=Math.max(180,frame.clientHeight-12),width=Math.min(wide?(availableW-12)/2:availableW,availableH/(wide?1.2:1.5));return {width:Math.max(120,width),height:Math.max(150,Math.round(width*(wide?1.2:1.5))),wide};}
 function destroyYearEngine(){stopAutoTurn();yearGeneration++;if(yearEngine){try{yearEngine.cancelTurn();yearEngine.destroy();}catch{}yearEngine=null;}const mount=el('div','year-book-mount');mount.id='yearBookMount';const fan=el('div','year-month-fan');fan.id='yearMonthFan';fan.setAttribute('aria-hidden','true');fan.inert=true;$('yearBookFrame').replaceChildren(fan,mount);}
 function openYearbook(year=selectedYear,month=null){selectedYear=year;yearPhotos=recordCatalog().photos.filter(p=>p.date.startsWith(String(year)));({byDate:yearPhotosByDate,monthTotals:yearMonthTotals}=indexYearPhotos(yearPhotos));$('yearReader').hidden=false;document.body.classList.add('lock');$('app').inert=true;document.querySelector('.bottom-nav').inert=true;$('annualReaderTitle').textContent=year+' 年鉴';$('yearMonths').replaceChildren();for(let m=0;m<12;m++){const btn=el('button','month-tab',String(m+1).padStart(2,'0'));btn.setAttribute('aria-label',`跳到${m+1}月`);btn.dataset.month=m;btn.onclick=()=>{stopAutoTurn();if(yearEngine){yearEngine.cancelTurn();yearEngine.turnToPage(m+1);updateYearChrome();}};$('yearMonths').append(btn);}mountYearEngine(month);$('closeYearReader').focus();}
-function mountYearEngine(month=null){if(state.settings.bookRenderer==='webgl'&&typeof mountWebGLYearbook==='function'){mountWebGLYearbook(month);return;}destroyYearEngine();const mount=$('yearBookMount'),size=engineSize();mount.style.minHeight=size.height+'px';for(const n of [createCoverLeaf(),...Array.from({length:12},(_,m)=>createMonthLeaf(m)),createCoverLeaf(true)])mount.append(n);const position=yearStartPage(month);try{yearEngine=new FlipBookEngine.PageFlip(mount,{width:size.width,height:size.height,sizing:'fixed',hardCovers:true,usePortrait:!size.wide,autoSize:true,flippingTime:reduced()?0:state.settings.speed,drawShadow:!reduced(),maxShadowOpacity:.45,allowTouchScroll:false,respectInteractiveContent:false,flipOnClick:'never',respectReducedMotion:true,pageBackground:'#fffdf8'});yearEngine.on('flip',()=>{updateYearChrome();state.positions['year:'+selectedYear]=yearEngine.getCurrentPageIndex();save();});yearEngine.on('changeState',()=>updateYearChrome());yearEngine.on('loaded',()=>updateYearChrome());yearEngine.loadFromHTML(mount.querySelectorAll('.calendar-leaf'));yearEngine.turnToPage(Math.max(0,Math.min(position,13)));updateYearChrome();}catch(err){showToast('翻页引擎加载失败，请关闭后重试。',true);console.error(err);}}
+function yearViewportChanged(){return mountedYearWidth!==innerWidth||mountedYearHeight!==innerHeight;}
+function mountYearEngine(month=null){
+ clearTimeout(yearResizeTimer);
+ mountedYearWidth=innerWidth;
+ mountedYearHeight=innerHeight;
+ yearWidthChangedInPreview=false;
+ if(state.settings.bookRenderer==='webgl'&&typeof mountWebGLYearbook==='function'){
+  mountWebGLYearbook(month);
+  return;
+ }
+ const position=yearStartPage(month);
+ destroyYearEngine();
+ const mount=$('yearBookMount'),size=engineSize();
+ mount.style.minHeight=size.height+'px';
+ for(const leaf of [createCoverLeaf(),...Array.from({length:12},(_,i)=>createMonthLeaf(i)),createCoverLeaf(true)])mount.append(leaf);
+ try{
+  const engine=new FlipBookEngine.PageFlip(mount,{width:size.width,height:size.height,sizing:'fixed',hardCovers:true,usePortrait:!size.wide,autoSize:true,flippingTime:reduced()?0:state.settings.speed,drawShadow:!reduced(),maxShadowOpacity:.45,allowTouchScroll:false,respectInteractiveContent:false,flipOnClick:'never',respectReducedMotion:true,pageBackground:'#fffdf8'});
+  yearEngine=engine;
+  engine.on('flip',()=>{
+   if(yearEngine!==engine)return;
+   updateYearChrome();
+   state.positions['year:'+selectedYear]=engine.getCurrentPageIndex();
+   save();
+  });
+  engine.on('changeState',()=>updateYearChrome());
+  engine.on('loaded',()=>updateYearChrome());
+  engine.loadFromHTML(mount.querySelectorAll('.calendar-leaf'));
+  engine.turnToPage(Math.max(0,Math.min(position,13)));
+  updateYearChrome();
+ }catch(err){showToast('翻页引擎加载失败，请关闭后重试。',true);console.error(err);}
+}
 function updateYearChrome(){
  if(!yearEngine)return;
  updateYearFan();
@@ -483,13 +514,16 @@ function closePhotoViewer(){
  resumePhotoList=null;
  if($('yearReader').hidden||!$('dialogLayer').hidden)return;
  const month=previewedYearMonth();
- if(yearEngine&&month){
-  if(!yearEngine.getVisiblePages().includes(month)){
-   yearEngine.turnToPage(month);
-   updateYearChrome();
-  }
-  // In a landscape spread, the engine may report the left-hand month.
-  state.positions['year:'+selectedYear]=month;
+ if(yearWidthChangedInPreview||yearViewportChanged())mountYearEngine(month?month-1:null);
+ else if(yearEngine&&month&&!yearEngine.getVisiblePages().includes(month)){
+  yearEngine.turnToPage(month);
+  updateYearChrome();
+ }
+ // A landscape spread can report its left page even when the right page was opened.
+ const positionKey='year:'+selectedYear;
+ if(month&&state.positions[positionKey]!==month){
+  state.positions[positionKey]=month;
+  save();
  }
  if(resume)resume();
  else ($('yearToolsToggle')||$('monthPhotos')).focus();
@@ -553,14 +587,16 @@ document.addEventListener('keydown',e=>{
  }
 },true);
 function someOverlay(){return !$('yearReader').hidden||!$('photoViewer').hidden;}
-let resizeTimer;
 window.addEventListener('resize',()=>{
  if($('yearReader').hidden)return;
- clearTimeout(resizeTimer);
- resizeTimer=setTimeout(()=>{
-  if($('yearReader').hidden)return;
-  const month=$('photoViewer').hidden?0:previewedYearMonth();
-  mountYearEngine(month?month-1:null);
+ clearTimeout(yearResizeTimer);
+ if(!$('photoViewer').hidden){
+  yearWidthChangedInPreview||=mountedYearWidth!==innerWidth;
+  return;
+ }
+ yearResizeTimer=setTimeout(()=>{
+  if($('yearReader').hidden||!$('photoViewer').hidden||!yearViewportChanged())return;
+  mountYearEngine();
  },220);
 });
 $('engineInfo').onclick=()=>{openDialog('开源组件与参考',`<p>翻页引擎：@gullabs/flipbook-core 3.2.2，MPL-2.0。保留上游 StPageFlip MIT 声明。</p><p class="notice">应用界面调用公开 API，未修改引擎几何算法。对应源码和完整许可证随源码包提供，也可在这里导出。</p><label class="field">上游源码地址<input readonly id="engineSourceUrl"></label><button class="secondary" id="exportEngineSource">导出引擎源码与许可证</button>`);$('engineSourceUrl').value='https://github.com/gul-labs/flipbook/tree/3fb7192c02ecca559d67192d15a1479fd7cf3af8';$('exportEngineSource').onclick=async()=>{try{const source=window.EMBEDDED_ENGINE_SOURCE||await fetch('vendor/engine-source.json').then(r=>r.text());if(globalThis.Android?.saveBackup)Android.saveBackup('FlipYear-engine-source.json',source);else{const url=URL.createObjectURL(new Blob([source],{type:'application/json'})),a=el('a');a.href=url;a.download='FlipYear-engine-source.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}}catch{showToast('源码导出失败，请使用配套源码包。',true);}};};

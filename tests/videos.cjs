@@ -38,16 +38,19 @@ const fs=require('node:fs'),path=require('node:path');
   await page.keyboard.press('Escape');await page.locator('.calendar-leaf:visible [data-date="2024-06-13"]').click();
   await page.waitForFunction(()=>document.querySelector('#fullPhoto').complete);
   await openPhotoTools(page);
+  const yearBeforeRotation=await page.evaluate(()=>yearGeneration);
   for(const viewport of [{width:320,height:740},{width:844,height:390}]){
    await page.setViewportSize(viewport);
    const play=await page.locator('#playVideo').boundingBox(),tools=await page.locator('#journalViewerTools').boundingBox();
    assert.ok(play&&play.x>=0&&play.x+play.width<=viewport.width&&play.y+play.height<=viewport.height);
    assert.ok(tools&&tools.y>=0&&tools.y+tools.height<play.y,'The tools panel clears the playback controls');
   }
+  await page.waitForFunction(()=>yearWidthChangedInPreview);
+  assert.equal(await page.evaluate(()=>yearGeneration),yearBeforeRotation,'Rotation defers rebuilding the yearbook while preview is open');
   await page.locator('#playVideo').click();assert.equal(await page.evaluate(()=>playCalls.at(-1)),'device-video-8');
   await page.setViewportSize({width:390,height:844});
   await page.keyboard.press('Escape');
-  await page.waitForFunction(()=>yearEngine?.isReady()&&yearEngine.getVisiblePages().includes(6));
+  await page.waitForFunction(()=>yearEngine?.isReady()&&yearEngine.getVisiblePages().join(',')==='6');
   await openYearTools(page);await page.locator('#monthPhotos').click();assert.match(await page.locator('#dayPhotoList').innerText(),/视频 1:01/);await page.keyboard.press('Escape');
   await openYearTools(page);await page.locator('#yearCoverPick').click();await page.locator('#coverPicks button').nth(1).click();await page.waitForSelector('#dialogLayer[hidden]',{state:'attached'});assert.equal(await page.evaluate(()=>state.yearCovers[2024]),'device-video-7');
   await page.locator('#closeYearReader').click();await page.locator('[data-tab="memories"]').click();assert.equal(await page.locator('#todayCard .video-badge').count(),1);
