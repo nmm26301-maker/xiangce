@@ -99,7 +99,9 @@ const path=require('node:path');
  await p.setViewportSize({width:390,height:844});
  await p.evaluate(()=>{
   const items=Array.from({length:125},(_,index)=>({
-   id:'thumb-'+index,src:DEMO_PHOTOS[index%DEMO_PHOTOS.length],date:'2026-06-12',kind:index===116?'video':'photo',
+   id:'thumb-'+index,src:DEMO_PHOTOS[index%DEMO_PHOTOS.length],date:index>=115?'2026-12-02':'2026-06-12',
+   kind:index===116?'video':'photo',filename:index===116?'Harbor-01.MP4':index===117?'harbor-02.jpg':'',
+   caption:index===116?'海边夜景':'',
   }));
   showPhoto(items,52);
  });
@@ -113,7 +115,10 @@ const path=require('node:path');
  assert.equal(await pickerGrid.locator('[aria-current="true"]').getAttribute('data-photo-index'),'52');
  assert.equal(await pickerGrid.locator('[aria-current="true"]').evaluate(n=>n===document.activeElement),true);
  assert.equal(await pickerGrid.locator('img').first().getAttribute('loading'),'lazy');
+ await p.setViewportSize({width:390,height:445});
  await p.keyboard.press('Escape');
+ await p.setViewportSize({width:390,height:844});
+ assert.equal(await pickerGrid.count(),0,'Closing the dialog releases its thumbnails');
  assert.equal(await p.evaluate(()=>document.activeElement.id),'openPhotoPicker');
  assert.equal(await p.evaluate(()=>photoZoom.getScale()),scaleBeforePicker);
  await pickerButton.click();await p.locator('#photoPickerNext').click();
@@ -133,7 +138,31 @@ const path=require('node:path');
  await pickerButton.click();await p.locator('#photoPickerRange').selectOption('0');
  await pickerGrid.locator('[data-photo-index="0"]').click();
  assert.equal(await p.locator('#fullPhotoCount').innerText(),'1 / 125');
- await pickerButton.click();await p.evaluate(()=>closePhotoViewer());
+ await pickerButton.click();
+ const search=p.locator('#photoPickerSearch');
+ await search.fill('２０２６／１２／２');
+ assert.equal(await pickerGrid.locator('button').count(),10);
+ assert.equal(await pickerGrid.locator('button').first().getAttribute('data-photo-index'),'115');
+ assert.equal(await p.locator('#photoPickerPages').isHidden(),true);
+ await p.getByRole('button',{name:'视频',exact:true}).click();
+ assert.equal(await pickerGrid.locator('button').count(),1);
+ await search.fill('harbor 夜景');
+ assert.equal(await pickerGrid.locator('button').first().getAttribute('data-photo-index'),'116');
+ await search.fill('没有这种影像');
+ assert.equal(await p.locator('#photoPickerEmpty').isVisible(),true);
+ assert.equal(await pickerGrid.locator('button').count(),0);
+ await p.locator('#photoPickerClear').click();
+ assert.equal(await pickerGrid.locator('button').count(),1);
+ await search.fill('12月2日');
+ await p.keyboard.press('Enter');
+ assert.equal(await p.evaluate(()=>document.activeElement.dataset.photoIndex),'116');
+ await p.keyboard.press('Enter');
+ assert.equal(await p.locator('#fullPhotoCount').innerText(),'117 / 125');
+ await pickerButton.click();
+ assert.equal(await search.inputValue(),'12月2日');
+ assert.equal(await p.getByRole('button',{name:'视频',exact:true}).getAttribute('aria-pressed'),'true');
+ assert.equal(await pickerGrid.locator('[aria-current="true"]').getAttribute('data-photo-index'),'116');
+ await p.evaluate(()=>closePhotoViewer());
  assert.equal(await p.locator('#dialogLayer').isHidden(),true);
  assert.equal(await p.locator('#photoViewer').isHidden(),true);
  await p.evaluate(()=>showPhoto([{id:'only-photo',date:'2026-06-12',src:DEMO_PHOTOS[0]}],0));
@@ -144,5 +173,5 @@ const path=require('node:path');
  await p.locator('#engineInfo').click();assert.match(await p.locator('.viewer-license').first().textContent(),/Permission is hereby granted/);
  await p.keyboard.press('Escape');
  assert.deepEqual(errors,[]);await browser.close();
- console.log('PASS photo gestures, bounded thumbnail pages with direct photo selection, zoom and focus restoration after dismissal, single-photo controls, responsive layout.');
+ console.log('PASS photo gestures, bounded thumbnail pages, local date/name/caption search, photo/video filters, preserved search and zoom, and responsive layout.');
 })().catch(e=>{console.error(e);process.exit(1)});

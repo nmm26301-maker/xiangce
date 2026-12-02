@@ -144,10 +144,15 @@ document.addEventListener('pointercancel',e=>{
  if(photoSwipe?.id===e.pointerId)resetPhotoSwipe();
 });
 const previewPhoto=showPhoto;
+let photoViewerWidth=0;
+let photoPickerState={query:'',kind:'all',page:0};
 showPhoto=function(photos,index){
  if(!Array.isArray(photos)||!photos.length||!Number.isInteger(index)||index<0||index>=photos.length)return;
  photoViewerFocus=document.activeElement;
- previewPhoto(photos,index);$('reader').inert=true;
+ photoPickerState={query:'',kind:'all',page:0};
+ previewPhoto(photos,index);
+ photoViewerWidth=photoViewport.clientWidth;
+ $('reader').inert=true;
 };
 // System photos use a higher-resolution, bounded native decode only inside the full-screen viewer.
 function fullResolutionPhotoSource(photo){
@@ -179,48 +184,83 @@ updatePhotoViewer=function(){
 };
 const closePhoto=closePhotoViewer;
 closePhotoViewer=function(){
- if(!$('dialogLayer').hidden&&$('photoPickerGrid'))closePhotoPicker();
+ if(!$('dialogLayer').hidden&&$('photoPicker'))closeDialog();
  finishPhotoLoading();resetPhotoSwipe();destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();closePhoto();lock();
  $('reader').inert=!$('dialogLayer').hidden;
  if(photoViewerFocus?.isConnected&&!photoViewerFocus.closest('[inert]'))photoViewerFocus.focus();
  else if(!$('reader').hidden)$('closeReader').focus();
 };
 $('closePhotoViewer').onclick=closePhotoViewer;
-window.addEventListener('resize',()=>{if(!$('photoViewer').hidden){resetPhotoSwipe();resetPhotoZoom();}});
+window.addEventListener('resize',()=>{
+ if($('photoViewer').hidden)return;
+ resetPhotoSwipe();
+ const width=photoViewport.clientWidth;
+ // Opening the software keyboard can change only the height.
+ if(width!==photoViewerWidth)resetPhotoZoom();
+ photoViewerWidth=width;
+});
 const openPhotoPickerButton=$('openPhotoPicker');
-function closePhotoPicker(){
- closeDialog();
- $('dialogBody').replaceChildren();
+const closeBeforePicker=closeDialog;
+closeDialog=function(){
+ const picker=$('photoPicker');
+ closeBeforePicker();
+ picker?.remove();
+};
+$('closeDialog').onclick=closeDialog;
+function normalizePhotoSearch(text){
+ return text.normalize('NFKC').toLowerCase()
+  .replace(/(\d{4})\s*[-./年]\s*(\d{1,2})(?:\s*[-./月]\s*(\d{1,2})(?:\s*日)?|\s*月)?/g,
+   (_,year,month,day)=>year+'-'+month.padStart(2,'0')+(day?'-'+day.padStart(2,'0'):''))
+  .replace(/(\d{1,2})\s*月\s*(\d{1,2})(?:\s*日)?/g,(_,month,day)=>Number(month)+'月'+Number(day)+'日');
 }
 function openPhotoPicker(){
  if($('photoViewer').hidden||photoSet.length<2||!$('dialogLayer').hidden)return;
+ const filters=photoPickerState,photos=photoSet;
  openPhotoPickerButton.focus({preventScroll:true});
- openDialog('浏览缩略图',`
+ // Keep the keyboard closed until the user touches the search field.
+ openDialog('浏览缩略图','<div id="photoPicker"></div>');
+ $('photoPicker').innerHTML=`
+  <div class="photo-picker-tools">
+   <div class="photo-picker-searchbox">
+    <input type="search" id="photoPickerSearch" aria-label="按日期、文件名或备注查找" placeholder="搜索日期、文件名或备注" autocomplete="off" enterkeyhint="search">
+    <button type="button" class="icon" id="photoPickerClear" aria-label="清除搜索" title="清除搜索" hidden>${icon('close')}</button>
+   </div>
+   <div class="photo-picker-filters">
+    <div class="photo-picker-types" role="group" aria-label="影像类型">
+     <button type="button" data-kind="all" aria-pressed="true">全部</button>
+     <button type="button" data-kind="photo" aria-pressed="false">照片</button>
+     <button type="button" data-kind="video" aria-pressed="false">视频</button>
+    </div>
+    <span id="photoPickerResults" class="photo-picker-results" role="status"></span>
+   </div>
+  </div>
   <div class="photo-picker-pages" id="photoPickerPages" hidden>
    <button type="button" class="icon" id="photoPickerPrev" aria-label="上一组缩略图">${icon('left')}</button>
    <select id="photoPickerRange" aria-label="选择缩略图范围"></select>
    <button type="button" class="icon" id="photoPickerNext" aria-label="下一组缩略图">${icon('right')}</button>
   </div>
-  <div class="photo-picker-grid" id="photoPickerGrid" role="group" aria-label="照片和视频"></div>`);
+  <div class="photo-picker-grid" id="photoPickerGrid" role="group" aria-label="照片和视频"></div>
+  <p class="photo-picker-empty" id="photoPickerEmpty" hidden>没有符合条件的影像</p>`;
+ const search=$('photoPickerSearch'),clear=$('photoPickerClear');
+ const typeButtons=[...$('photoPicker').querySelectorAll('[data-kind]')];
  const grid=$('photoPickerGrid'),range=$('photoPickerRange');
  const prev=$('photoPickerPrev'),next=$('photoPickerNext');
- const pageSize=48,pageCount=Math.ceil(photoSet.length/pageSize);
- for(let page=0;page<pageCount;page++){
-  const end=Math.min((page+1)*pageSize,photoSet.length);
-  const option=el('option',null,`${page*pageSize+1} 至 ${end}`);
-  option.value=page;
-  range.append(option);
- }
- $('photoPickerPages').hidden=pageCount===1;
+ const pageSize=48,media=photos.map((photo,index)=>{
+  const date=typeof photo.date==='string'?photo.date:'';
+  const day=validPhotoDate(date)?Number(date.slice(5,7))+'月'+Number(date.slice(8))+'日':'';
+  const text=[photo.filename,photo.caption,date,date.replaceAll('-',''),day].filter(Boolean).join(' ');
+  return {photo,index,kind:isVideo(photo)?'video':'photo',searchText:normalizePhotoSearch(text)};
+ });
+ let matches=[];
+ search.value=filters.query;
  function renderPage(page){
   const first=page*pageSize;
   const cards=document.createDocumentFragment();
-  photoSet.slice(first,first+pageSize).forEach((photo,offset)=>{
-   const index=first+offset,video=isVideo(photo);
+  for(const {photo,index,kind} of matches.slice(first,first+pageSize)){
    const button=el('button','photo-picker-card');
    button.type='button';
    button.dataset.photoIndex=index;
-   button.setAttribute('aria-label',`第 ${index+1} 项，${video?'视频':'照片'}，${photo.caption||photo.filename||dateText(photo.date)}`);
+   button.setAttribute('aria-label',`第 ${index+1} 项，${kind==='video'?'视频':'照片'}，${photo.caption||photo.filename||dateText(photo.date)}`);
    if(index===photoAt)button.setAttribute('aria-current','true');
    const thumbnail=el('img');
    thumbnail.loading='lazy';
@@ -229,25 +269,67 @@ function openPhotoPicker(){
    thumbnail.onerror=()=>{thumbnail.hidden=true;};
    thumbnail.src=mediaThumbnail(photo);
    button.append(thumbnail,el('span','photo-picker-index',String(index+1)));
-   if(video)button.append(el('span','photo-picker-kind','视频'));
-   button.onclick=()=>{closePhotoPicker();selectPhotoViewer(index);};
+   if(kind==='video')button.append(el('span','photo-picker-kind','视频'));
+   button.onclick=()=>{closeDialog();selectPhotoViewer(index);};
    cards.append(button);
-  });
+  }
   grid.replaceChildren(cards);
   grid.scrollTop=0;
+  filters.page=page;
   range.value=page;
   const focused=document.activeElement;
   prev.disabled=page===0;
-  next.disabled=page===pageCount-1;
+  next.disabled=page>=range.options.length-1;
   if((focused===prev||focused===next)&&focused.disabled)range.focus();
  }
+ function applyFilters(reopening=false){
+  const terms=normalizePhotoSearch(filters.query).trim().split(/\s+/).filter(Boolean);
+  matches=media.filter(item=>(filters.kind==='all'||filters.kind===item.kind)&&terms.every(term=>item.searchText.includes(term)));
+  for(const button of typeButtons)button.setAttribute('aria-pressed',String(button.dataset.kind===filters.kind));
+  clear.hidden=!filters.query;
+  $('photoPickerResults').textContent=`${matches.length} 项`;
+  $('photoPickerEmpty').hidden=matches.length>0;
+  grid.hidden=!matches.length;
+  const count=Math.ceil(matches.length/pageSize);
+  $('photoPickerPages').hidden=count<2;
+  const options=document.createDocumentFragment();
+  for(let page=0;page<count;page++){
+   const first=page*pageSize+1,last=Math.min((page+1)*pageSize,matches.length);
+   const option=el('option',null,`${first} 至 ${last}`);
+   option.value=page;
+   options.append(option);
+  }
+  range.replaceChildren(options);
+  const current=matches.findIndex(item=>item.index===photoAt);
+  const resume=current>=0?Math.floor(current/pageSize):filters.page;
+  renderPage(reopening?Math.min(resume,Math.max(0,count-1)):0);
+ }
+ function updateSearch(){
+  if(filters.query===search.value)return;
+  filters.query=search.value;
+  applyFilters();
+ }
+ search.oninput=event=>{if(!event.isComposing)updateSearch();};
+ search.oncompositionend=updateSearch;
+ search.onkeydown=event=>{
+  if(event.key==='Enter'&&!event.isComposing){
+   event.preventDefault();
+   (grid.querySelector('button')||$('closeDialog')).focus();
+  }
+ };
+ clear.onclick=()=>{search.value='';updateSearch();search.focus();};
+ for(const button of typeButtons)button.onclick=()=>{
+  if(filters.kind===button.dataset.kind)return;
+  filters.kind=button.dataset.kind;
+  applyFilters();
+ };
  range.onchange=()=>renderPage(Number(range.value));
  prev.onclick=()=>renderPage(Number(range.value)-1);
  next.onclick=()=>renderPage(Number(range.value)+1);
- renderPage(Math.floor(photoAt/pageSize));
+ applyFilters(true);
  const selected=grid.querySelector('[aria-current="true"]');
- selected.focus({preventScroll:true});
- selected.scrollIntoView({block:'nearest',inline:'nearest'});
+ selected?.focus({preventScroll:true});
+ selected?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 openPhotoPickerButton.onclick=openPhotoPicker;
 // All photo entry points use the same viewer, including photos without a date.
