@@ -232,7 +232,7 @@ function requestGallery(){if(galleryRunning)return;if(!globalThis.Android?.scanG
 window.beginGalleryImport=()=>{galleryPending=[];galleryRunning=true;busy(true,'正在读取系统相册…');};
 window.receiveGalleryBatch=batch=>{if(!Array.isArray(galleryPending)||!Array.isArray(batch))return;galleryPending.push(...batch);$('busyText').textContent=`已读取 ${galleryPending.length} 个影像信息…`;};
 function permittedGallery(records,access,details){if(access==='denied')return [];if(!details)return records;return records.filter(p=>(isVideo(p)?details.videos:details.images)!=='denied');}
-function closeRemovedMedia(previous,next){const ids=new Set(next.map(p=>p.id));if(previous.some(p=>!ids.has(p.id))){if(!$('photoViewer').hidden)closePhotoViewer();if(!$('yearReader').hidden)closeYearbook();}}
+function closeRemovedMedia(previous,next){const ids=new Set(next.map(p=>p.id));if(previous.some(p=>!ids.has(p.id))){window.closeCollectionSearch?.();if(!$('photoViewer').hidden)closePhotoViewer();if(!$('yearReader').hidden)closeYearbook();}}
 window.finishGalleryImport=async(access,error,details)=>{
  if(error){const previous=state.gallery;state.gallery=permittedGallery(previous,access,details);if(state.gallery.length!==previous.length){closeRemovedMedia(previous,state.gallery);state.galleryAccess=access;await save();}galleryPending=null;galleryRunning=false;busy(false);renderYearShelf();showToast(error,true);return;}
  if(!Array.isArray(galleryPending)){galleryRunning=false;busy(false);return;}
@@ -242,7 +242,7 @@ window.finishGalleryImport=async(access,error,details)=>{
  else{state.gallery=permittedGallery(previous,access,details);state.galleryAccess=oldAccess;closeRemovedMedia(previous,state.gallery);}
  galleryRunning=false;busy(false);renderYearShelf();
 };
-window.onGalleryPermissionChanged=()=>{if(state?.gallery?.length){state.gallery=[];state.galleryAccess='denied';if(!$('photoViewer').hidden)closePhotoViewer();if(!$('yearReader').hidden)closeYearbook();save();renderYearShelf();const refresh=globalThis.Android?.refreshGallery&&globalThis.Android?.galleryAccess&&Android.galleryAccess()!=='denied';showToast(refresh?'照片与视频授权已变化，正在更新可访问范围。':'照片与视频授权已收回，请重新连接系统相册。');if(refresh)Android.refreshGallery();}};
+window.onGalleryPermissionChanged=()=>{if(state?.gallery?.length){state.gallery=[];state.galleryAccess='denied';window.closeCollectionSearch?.();if(!$('photoViewer').hidden)closePhotoViewer();if(!$('yearReader').hidden)closeYearbook();save();renderYearShelf();const refresh=globalThis.Android?.refreshGallery&&globalThis.Android?.galleryAccess&&Android.galleryAccess()!=='denied';showToast(refresh?'照片与视频授权已变化，正在更新可访问范围。':'照片与视频授权已收回，请重新连接系统相册。');if(refresh)Android.refreshGallery();}};
 const oldGoBack=goBack;goBack=function(){if(!$('busy').hidden)return true;if(!$('dialogLayer').hidden){closeDialog();return true;}if(!$('photoViewer').hidden){closePhotoViewer();return true;}if(!$('yearReader').hidden){closeYearbook();return true;}if($('reader').hidden){if(tab!=='years'){switchTab('years');return true;}return false;}return oldGoBack();};window.goBack=goBack;
 const oldLock=lock;lock=function(){oldLock();const viewer=!$('photoViewer').hidden;$('reader').inert=viewer||!$('dialogLayer').hidden;if(!$('yearReader').hidden){$('app').inert=true;document.querySelector('.bottom-nav').inert=true;$('yearReader').inert=viewer||!$('dialogLayer').hidden;document.body.classList.add('lock');}if(!$('photoViewer').hidden){$('app').inert=true;document.querySelector('.bottom-nav').inert=true;document.body.classList.add('lock');}};
 $('annualCover').onclick=$('openAnnual').onclick=()=>openYearbook();$('galleryConnect').onclick=requestGallery;$('closeYearReader').onclick=closeYearbook;$('yearNext').onclick=()=>{stopAutoTurn();yearEngine?.flipNext();};$('yearPrev').onclick=()=>{stopAutoTurn();yearEngine?.flipPrev();};
@@ -328,6 +328,7 @@ window.onNativeWidgetOpen=()=>{
  if(!state||!globalThis.Android?.consumeWidgetOpen)return;
  let data;try{data=JSON.parse(Android.consumeWidgetOpen());}catch{return;}
  if(!data?.open)return;
+ window.closeCollectionSearch?.();
  if(!$('dialogLayer').hidden)closeDialog();
  if(!$('photoViewer').hidden)closePhotoViewer();
  if(!$('yearReader').hidden)closeYearbook();

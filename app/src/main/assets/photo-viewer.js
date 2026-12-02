@@ -146,10 +146,12 @@ document.addEventListener('pointercancel',e=>{
 const previewPhoto=showPhoto;
 let photoViewerWidth=0;
 let photoPickerState={query:'',kind:'all',page:0};
+let resumeCollectionSearch=null;
 showPhoto=function(photos,index){
  if(!Array.isArray(photos)||!photos.length||!Number.isInteger(index)||index<0||index>=photos.length)return;
  photoViewerFocus=document.activeElement;
  photoPickerState={query:'',kind:'all',page:0};
+ resumeCollectionSearch=null;
  previewPhoto(photos,index);
  photoViewerWidth=photoViewport.clientWidth;
  $('reader').inert=true;
@@ -185,10 +187,13 @@ updatePhotoViewer=function(){
 const closePhoto=closePhotoViewer;
 closePhotoViewer=function(){
  if(!$('dialogLayer').hidden&&$('photoPicker'))closeDialog();
+ const resume=resumeCollectionSearch;
+ resumeCollectionSearch=null;
  finishPhotoLoading();resetPhotoSwipe();destroyPhotoZoom();lastPhotoTap=null;photoPointers.clear();closePhoto();lock();
  $('reader').inert=!$('dialogLayer').hidden;
  if(photoViewerFocus?.isConnected&&!photoViewerFocus.closest('[inert]'))photoViewerFocus.focus();
  else if(!$('reader').hidden)$('closeReader').focus();
+ if(resume&&$('dialogLayer').hidden)resume(photoSet[photoAt]);
 };
 $('closePhotoViewer').onclick=closePhotoViewer;
 window.addEventListener('resize',()=>{
@@ -215,10 +220,12 @@ function normalizePhotoSearch(text){
 }
 function openPhotoPicker(){
  if($('photoViewer').hidden||photoSet.length<2||!$('dialogLayer').hidden)return;
- const filters=photoPickerState,photos=photoSet;
  openPhotoPickerButton.focus({preventScroll:true});
+ browsePhotoPicker('浏览缩略图',photoSet,photoPickerState,photoAt,index=>selectPhotoViewer(index));
+}
+function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
  // Keep the keyboard closed until the user touches the search field.
- openDialog('浏览缩略图','<div id="photoPicker"></div>');
+ openDialog(title,'<div id="photoPicker"></div>');
  $('photoPicker').innerHTML=`
   <div class="photo-picker-tools">
    <div class="photo-picker-searchbox">
@@ -261,7 +268,7 @@ function openPhotoPicker(){
    button.type='button';
    button.dataset.photoIndex=index;
    button.setAttribute('aria-label',`第 ${index+1} 项，${kind==='video'?'视频':'照片'}，${photo.caption||photo.filename||dateText(photo.date)}`);
-   if(index===photoAt)button.setAttribute('aria-current','true');
+   if(index===activeIndex)button.setAttribute('aria-current','true');
    const thumbnail=el('img');
    thumbnail.loading='lazy';
    thumbnail.decoding='async';
@@ -270,7 +277,10 @@ function openPhotoPicker(){
    thumbnail.src=mediaThumbnail(photo);
    button.append(thumbnail,el('span','photo-picker-index',String(index+1)));
    if(kind==='video')button.append(el('span','photo-picker-kind','视频'));
-   button.onclick=()=>{closeDialog();selectPhotoViewer(index);};
+   button.onclick=()=>{
+    closeDialog();
+    onSelect(index,matches);
+   };
    cards.append(button);
   }
   grid.replaceChildren(cards);
@@ -300,7 +310,7 @@ function openPhotoPicker(){
    options.append(option);
   }
   range.replaceChildren(options);
-  const current=matches.findIndex(item=>item.index===photoAt);
+  const current=matches.findIndex(item=>item.index===activeIndex);
   const resume=current>=0?Math.floor(current/pageSize):filters.page;
   renderPage(reopening?Math.min(resume,Math.max(0,count-1)):0);
  }
@@ -332,6 +342,37 @@ function openPhotoPicker(){
  selected?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 openPhotoPickerButton.onclick=openPhotoPicker;
+const collectionSearchButton=el('button','secondary collection-search','搜索照片和视频');
+collectionSearchButton.type='button';
+collectionSearchButton.id='collectionSearch';
+collectionSearchButton.setAttribute('aria-haspopup','dialog');
+collectionSearchButton.insertAdjacentHTML('afterbegin',icon('grid'));
+$('yearsPanel').querySelector('.year-intro').append(collectionSearchButton);
+collectionSearchButton.onclick=()=>{
+ if(!state||!$('dialogLayer').hidden)return;
+ const photos=[...(state.dailyPhotos||[]),...(state.gallery||[])];
+ for(const book of state.books){
+  if(book.demo)continue;
+  for(const photo of book.pages)photos.push({...photo,bookId:book.id});
+ }
+ photos.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+ const filters={query:'',kind:'all',page:0};
+ function openSearch(activePhoto){
+  collectionSearchButton.focus({preventScroll:true});
+  browsePhotoPicker('搜索相册',photos,filters,photos.indexOf(activePhoto),(index,matches)=>{
+   showPhoto(matches.map(item=>item.photo),matches.findIndex(item=>item.index===index));
+   resumeCollectionSearch=openSearch;
+  });
+  $('photoPicker').dataset.collectionSearch='true';
+  if(!activePhoto&&photos.length)$('photoPickerSearch').focus({preventScroll:true});
+  if(!photos.length)$('photoPickerEmpty').textContent='添加照片或连接手机相册后即可搜索';
+ }
+ openSearch();
+};
+window.closeCollectionSearch=()=>{
+ resumeCollectionSearch=null;
+ if(!$('dialogLayer').hidden&&$('photoPicker')?.dataset.collectionSearch)closeDialog();
+};
 // All photo entry points use the same viewer, including photos without a date.
 const previewPageNode=pageNode;
 pageNode=function(p,index){
