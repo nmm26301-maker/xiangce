@@ -1,6 +1,12 @@
 /* Daily journal: quiet chrome, generous page, one obvious recording action. */
 #yearReader{--journal-paper:#faf9f5;--journal-cell:#efeee9;background:var(--bg);height:100dvh;overflow:hidden;display:flex;flex-direction:column;padding-bottom:max(8px,env(safe-area-inset-bottom))}
 #yearReader .year-reader-bar{width:100%;padding:8px 12px;gap:8px;max-width:1100px;margin:0 auto;flex-shrink:0}
+#yearReader #yearPlayShortcut{border:1px solid var(--line);font-size:22px;line-height:1}
+#yearReader #yearPlayShortcut[aria-pressed="true"]{background:var(--soft);border-color:var(--gold)}
+#yearReader:not([hidden]) .year-book-frame{animation:year-book-enter .24s ease-out}
+@keyframes year-book-enter{from{opacity:.25}to{opacity:1}}
+body.reduced #yearReader:not([hidden]) .year-book-frame{animation:none}
+@media(prefers-reduced-motion:reduce){#yearReader:not([hidden]) .year-book-frame{animation:none}}
 #yearReader .year-reader-heading{flex:1;text-align:left;min-width:0}
 #yearReader .year-reader-heading h2{font:500 19px/1.4 var(--sans)}
 #yearReader .year-reader-heading small{font-size:11px;letter-spacing:0;display:block;color:var(--muted)}

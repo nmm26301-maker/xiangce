@@ -173,6 +173,12 @@ body.night{--paper:#fffaf0}body .primary{color:#171717}body.light .primary{color
 </style><style>/* Daily journal: quiet chrome, generous page, one obvious recording action. */
 #yearReader{--journal-paper:#faf9f5;--journal-cell:#efeee9;background:var(--bg);height:100dvh;overflow:hidden;display:flex;flex-direction:column;padding-bottom:max(8px,env(safe-area-inset-bottom))}
 #yearReader .year-reader-bar{width:100%;padding:8px 12px;gap:8px;max-width:1100px;margin:0 auto;flex-shrink:0}
+#yearReader #yearPlayShortcut{border:1px solid var(--line);font-size:22px;line-height:1}
+#yearReader #yearPlayShortcut[aria-pressed="true"]{background:var(--soft);border-color:var(--gold)}
+#yearReader:not([hidden]) .year-book-frame{animation:year-book-enter .24s ease-out}
+@keyframes year-book-enter{from{opacity:.25}to{opacity:1}}
+body.reduced #yearReader:not([hidden]) .year-book-frame{animation:none}
+@media(prefers-reduced-motion:reduce){#yearReader:not([hidden]) .year-book-frame{animation:none}}
 #yearReader .year-reader-heading{flex:1;text-align:left;min-width:0}
 #yearReader .year-reader-heading h2{font:500 19px/1.4 var(--sans)}
 #yearReader .year-reader-heading small{font-size:11px;letter-spacing:0;display:block;color:var(--muted)}
@@ -319,7 +325,8 @@ async function init(){try{db=await openDB();state=await readDB();if(!state){cons
 const MONTH_NAMES=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
 const MONTH_COLORS=['#8f614d','#986578','#6a8869','#6a8694','#887a4b','#438e80','#865b8c','#bc7958','#958247','#b06154','#81678f','#4d7f87'];
 let selectedYear=null,yearEngine=null,yearPhotos=[],yearList=[],galleryPending=null,galleryRunning=false,photoSet=[],photoAt=0,yearGeneration=0;
-let autoTurnTimer=null,autoTurnEnabled=false;
+let autoTurnTimer=null,autoTurnEnabled=false,autoTurnDirection='next';
+const yearTouchPointers=new Set();
 let yearPhotosByDate=new Map(),yearMonthTotals=Array(12).fill(0);
 let mountedYearWidth=0,mountedYearHeight=0,yearResizeTimer=0,yearWidthChangedInPreview=false;
 function indexYearPhotos(photos){
@@ -335,29 +342,44 @@ function indexYearPhotos(photos){
  return {byDate,monthTotals};
 }
 function syncAutoTurnButton(){
- const button=$('yearAutoTurn');
- if(!button)return;
- button.textContent=autoTurnEnabled?'暂停自动翻页':'自动翻页';
- button.setAttribute('aria-pressed',String(autoTurnEnabled));
+ const label=autoTurnEnabled?'暂停自动翻页':'自动翻页';
+ const button=$('yearAutoTurn'),shortcut=$('yearPlayShortcut');
+ if(button){button.textContent=label;button.setAttribute('aria-pressed',String(autoTurnEnabled));}
+ if(shortcut){
+  shortcut.setAttribute('aria-label',label);
+  shortcut.title=label;
+  shortcut.setAttribute('aria-pressed',String(autoTurnEnabled));
+  $('yearPlayGlyph').textContent=autoTurnEnabled?'Ⅱ':'▷';
+ }
 }
 function stopAutoTurn(){
  clearTimeout(autoTurnTimer);autoTurnTimer=null;autoTurnEnabled=false;syncAutoTurnButton();
 }
+function autoTurnAvailable(){
+ return autoTurnEnabled&&yearEngine&&!document.hidden&&$('yearReader').hidden===false&&
+   $('photoViewer').hidden&&$('dialogLayer').hidden&&$('busy').hidden&&!yearTouchPointers.size;
+}
 function queueAutoTurn(){
  clearTimeout(autoTurnTimer);
- if(!autoTurnEnabled||document.hidden||$('yearReader').hidden||!yearEngine){stopAutoTurn();return;}
+ autoTurnTimer=null;
+ if(!autoTurnAvailable())return;
  autoTurnTimer=setTimeout(()=>{
   autoTurnTimer=null;
-  if(!autoTurnEnabled||!yearEngine||$('yearReader').hidden||document.hidden){stopAutoTurn();return;}
-  if(yearEngine.isAnimating()){queueAutoTurn();return;}
-  if(!yearEngine.canTurn('next')){stopAutoTurn();return;}
-  yearEngine.flipNext();
+  if(!autoTurnAvailable())return;
+  if(yearEngine.isReady()&&!yearEngine.isAnimating()){
+   if(!yearEngine.canTurn(autoTurnDirection))autoTurnDirection=autoTurnDirection==='next'?'prev':'next';
+   if(yearEngine.canTurn(autoTurnDirection)){
+    if(autoTurnDirection==='next')yearEngine.flipNext();
+    else yearEngine.flipPrev();
+   }
+  }
   queueAutoTurn();
  },Math.max(1800,Number(state?.settings?.speed||550)+1100));
 }
 function toggleAutoTurn(){
  if(autoTurnEnabled){stopAutoTurn();return;}
- if(!yearEngine||!yearEngine.canTurn('next'))return;
+ if(!yearEngine?.isReady())return;
+ autoTurnDirection=yearEngine.canTurn('next')?'next':'prev';
  autoTurnEnabled=true;syncAutoTurnButton();queueAutoTurn();
 }
 
@@ -375,16 +397,26 @@ renderShelf=function(){shelfV1();if(state)initYearbook();};
 const prefsV1=applyPrefs;
 applyPrefs=function(){prefsV1();applyYearPrefs();};
 switchTab=function(next){tab=next;for(const t of ['years','albums','memories','settings']){$(t+'Panel').hidden=t!==next;const btn=document.querySelector(`[data-tab="${t}"]`);if(btn){btn.classList.toggle('active',t===next);if(t===next)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');}}if(next==='years')renderYearShelf();if(next==='memories'){renderTimeline();renderToday();}window.scrollTo(0,0);};
-function renderYearShelf(){if(!state||!$('yearWheel'))return;const catalog=recordCatalog();yearList=[...new Set(catalog.photos.map(p=>Number(p.date.slice(0,4))))].sort((a,b)=>b-a);if(!yearList.includes(selectedYear))selectedYear=yearList[0]||new Date().getFullYear();const wheel=$('yearWheel');wheel.replaceChildren();for(const year of yearList){const btn=el('button','year-option'+(year===selectedYear?' active':''),String(year));btn.dataset.year=year;btn.setAttribute('aria-pressed',String(year===selectedYear));btn.setAttribute('aria-label',`选择 ${year} 年`);btn.onclick=()=>selectYear(year,true);wheel.append(btn);}updateYearCover();const total=(state.gallery||[]).length,undated=state.books.filter(b=>!b.demo).reduce((n,b)=>n+b.pages.filter(p=>!validPhotoDate(p.date)).length,0);$('galleryStatus').textContent=galleryRunning?'正在连接系统相册…':catalog.sample?'当前展示示例年鉴。连接系统相册，或给自建相册的照片填写拍摄日期后，自动生成你的年度照片书。':`已按拍摄日期生成 ${yearList.length} 本年鉴 · ${total?mediaSummary(state.gallery):'来自自建相册'}${state.galleryAccess==='partial'?' · 当前仅能读取你授权的部分照片与视频':''}${undated?` · ${undated} 张照片待填写日期`:''}`;$('galleryConnect').innerHTML=icon(total?'clock':'image')+(total?'重新扫描系统相册':'连接系统相册');requestAnimationFrame(()=>centerSelectedYear(false));}
+function renderYearShelf(){if(!state||!$('yearWheel'))return;const catalog=recordCatalog();yearList=[...new Set(catalog.photos.map(p=>Number(p.date.slice(0,4))))].sort((a,b)=>b-a);if(!yearList.includes(selectedYear))selectedYear=yearList[0]||new Date().getFullYear();const wheel=$('yearWheel');wheel.replaceChildren();for(const year of yearList){const btn=el('button','year-option'+(year===selectedYear?' active':''),String(year));btn.dataset.year=year;btn.setAttribute('aria-pressed',String(year===selectedYear));btn.setAttribute('aria-label',`选择 ${year} 年`);btn.onclick=()=>selectYear(year,true);wheel.append(btn);}updateYearCover(catalog);const total=(state.gallery||[]).length,undated=state.books.filter(b=>!b.demo).reduce((n,b)=>n+b.pages.filter(p=>!validPhotoDate(p.date)).length,0);$('galleryStatus').textContent=galleryRunning?'正在连接系统相册…':catalog.sample?'当前展示示例年鉴。连接系统相册，或给自建相册的照片填写拍摄日期后，自动生成你的年度照片书。':`已按拍摄日期生成 ${yearList.length} 本年鉴 · ${total?mediaSummary(state.gallery):'来自自建相册'}${state.galleryAccess==='partial'?' · 当前仅能读取你授权的部分照片与视频':''}${undated?` · ${undated} 张照片待填写日期`:''}`;$('galleryConnect').innerHTML=icon(total?'clock':'image')+(total?'重新扫描系统相册':'连接系统相册');requestAnimationFrame(()=>centerSelectedYear(false));}
 function centerSelectedYear(smooth){const node=$('yearWheel').querySelector('.active');if(node)$('yearWheel').scrollTo({top:node.offsetTop-$('yearWheel').offsetTop-($('yearWheel').clientHeight-node.clientHeight)/2,behavior:smooth&&!reduced()?'smooth':'instant'});}
 function selectYear(year,center=false){selectedYear=year;for(const btn of $('yearWheel').children){const chosen=Number(btn.dataset.year)===year;btn.classList.toggle('active',chosen);btn.setAttribute('aria-pressed',String(chosen));}updateYearCover();if(center)centerSelectedYear(true);}
-function updateYearCover(){const catalog=recordCatalog();const records=catalog.photos.filter(p=>p.date.startsWith(String(selectedYear)));const cover=records.find(p=>p.id===state.yearCovers[selectedYear])||records[0];$('annualCover').style.setProperty('--year-accent',MONTH_COLORS[(selectedYear||0)%12]);$('annualCoverYear').textContent=selectedYear;$('annualCoverPhoto').src=cover?.src||DEMO_PHOTOS[0];$('annualCoverPhoto').alt=selectedYear+'年照片书封面';$('annualCaptionTitle').textContent=selectedYear+'，有迹可循。';$('annualCaptionMeta').textContent=`12 个月 · ${mediaSummary(records)}${catalog.sample?' · 灵感示例':''}`;$('openAnnual').disabled=false;updateYearNeighbours(catalog);}
+$('yearWheel').addEventListener('keydown',event=>{
+ if(!['ArrowUp','ArrowDown','Home','End'].includes(event.key))return;
+ const position=yearList.indexOf(Number(event.target.dataset.year));
+ if(position<0)return;
+ event.preventDefault();
+ const next=event.key==='Home'?0:event.key==='End'?yearList.length-1:
+  Math.min(yearList.length-1,Math.max(0,position+(event.key==='ArrowUp'?-1:1)));
+ selectYear(yearList[next],true);
+ $('yearWheel').children[next].focus({preventScroll:true});
+});
+function updateYearCover(catalog=recordCatalog()){const records=catalog.photos.filter(p=>p.date.startsWith(String(selectedYear)));const cover=records.find(p=>p.id===state.yearCovers[selectedYear])||records[0];$('annualCover').style.setProperty('--year-accent',MONTH_COLORS[(selectedYear||0)%12]);$('annualCoverYear').textContent=selectedYear;$('annualCoverPhoto').src=cover?.src||DEMO_PHOTOS[0];$('annualCoverPhoto').alt=selectedYear+'年照片书封面';$('annualCaptionTitle').textContent=selectedYear+'，有迹可循。';$('annualCaptionMeta').textContent=`12 个月 · ${mediaSummary(records)}${catalog.sample?' · 灵感示例':''}`;$('openAnnual').disabled=false;updateYearNeighbours(catalog);}
 let wheelTimeout;
 $('yearWheel').addEventListener('scroll',()=>{clearTimeout(wheelTimeout);wheelTimeout=setTimeout(()=>{if(!$('yearReader').hidden)return;const box=$('yearWheel').getBoundingClientRect(),middle=box.top+box.height/2;let best=null,dist=Infinity;for(const n of $('yearWheel').children){const r=n.getBoundingClientRect(),d=Math.abs(r.top+r.height/2-middle);if(d<dist){best=n;dist=d;}}if(best&&Number(best.dataset.year)!==selectedYear)selectYear(Number(best.dataset.year));},140);});
 function createCoverLeaf(back=false){const root=el('div','calendar-leaf');root.dataset.density='hard';const face=el('div',back?'calendar-back':'calendar-cover-inner');if(back){face.append(el('div',null,'每一天，都值得被记住。'));face.append(el('h2',null,String(selectedYear)));face.append(el('p',null,'A YEAR TO REMEMBER'));}else{const im=el('img');const cover=yearPhotos.find(p=>p.id===state.yearCovers[selectedYear])||yearPhotos[0];im.src=cover?.src||DEMO_PHOTOS[0];im.alt=selectedYear+'年度照片书封面';im.draggable=false;face.append(im,el('div','annual-number',String(selectedYear)));const text=el('div','annual-text');text.append(el('h3',null,'这一年，我的日子。'),el('p',null,`${yearPhotos.length} MOMENTS · TWELVE MONTHS`));face.append(text);}root.append(face);return root;}
 function createMonthLeaf(month){const root=el('div','calendar-leaf');root.dataset.month=month;const paper=el('div','calendar-paper');paper.style.setProperty('--month-color',MONTH_COLORS[month]);const head=el('div','calendar-heading'),left=el('div');left.append(el('span','month-name',MONTH_NAMES[month]),el('span','month-year',String(selectedYear)));head.append(left,el('span','month-index',String(month+1).padStart(2,'0')));paper.append(head);const week=el('div','calendar-week');for(const s of ['一','二','三','四','五','六','日'])week.append(el('span',null,s));paper.append(week);const grid=el('div','calendar-grid');grid.setAttribute('role','group');grid.setAttribute('aria-label',`${selectedYear}年${month+1}月照片日历`);const slots=calendarSlots(selectedYear,month);while(slots.slice(-7).every(d=>!d))slots.splice(-7);grid.style.gridTemplateRows='repeat('+(slots.length/7)+',minmax(0,1fr))';for(const d of slots){if(!d){grid.append(el('span','calendar-day blank'));continue;}const date=`${selectedYear}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`,photos=yearPhotosByDate.get(date)||[];const cell=el('button','calendar-day'+(photos.length?' has-photo':''));cell.type='button';cell.dataset.date=date;cell.dataset.action='day';cell.setAttribute('aria-label',`${month+1}月${d}日，${photos.length?mediaSummary(photos):'添加照片'}`);if(!photos.length)cell.append(el('span','day-add','+'));if(photos.length){cell.type='button';cell.dataset.action='day';cell.setAttribute('aria-label',`${month+1}月${d}日，${mediaSummary(photos)}`);const im=el('img');im.src=mediaThumbnail(photos[0]);im.alt='';im.loading='lazy';im.draggable=false;im.onerror=()=>{im.remove();cell.classList.remove('has-photo');cell.title='照片不可用，请重新扫描相册';};cell.append(im);if(photos.some(isVideo))cell.append(el('span','video-badge','▶'));if(photos.length>1)cell.append(el('span','photo-count','+'+(photos.length-1)));}cell.append(el('span','day-number',String(d)));grid.append(cell);}paper.append(grid);const foot=el('div','calendar-foot');const count=yearMonthTotals[month];foot.append(el('span',null,count+' 个瞬间'),el('span',null,MONTH_NAMES[month]+' / '+selectedYear));paper.append(foot);root.append(paper);return root;}
 function engineSize(){const frame=$('yearBookFrame'),wide=innerWidth>=800,availableW=frame.clientWidth-16,availableH=Math.max(180,frame.clientHeight-12),width=Math.min(wide?(availableW-12)/2:availableW,availableH/(wide?1.2:1.5));return {width:Math.max(120,width),height:Math.max(150,Math.round(width*(wide?1.2:1.5))),wide};}
-function destroyYearEngine(){stopAutoTurn();yearGeneration++;if(yearEngine){try{yearEngine.cancelTurn();yearEngine.destroy();}catch{}yearEngine=null;}const mount=el('div','year-book-mount');mount.id='yearBookMount';const fan=el('div','year-month-fan');fan.id='yearMonthFan';fan.setAttribute('aria-hidden','true');fan.inert=true;$('yearBookFrame').replaceChildren(fan,mount);}
+function destroyYearEngine(){stopAutoTurn();yearTouchPointers.clear();yearGeneration++;if(yearEngine){try{yearEngine.cancelTurn();yearEngine.destroy();}catch{}yearEngine=null;}const mount=el('div','year-book-mount');mount.id='yearBookMount';const fan=el('div','year-month-fan');fan.id='yearMonthFan';fan.setAttribute('aria-hidden','true');fan.inert=true;$('yearBookFrame').replaceChildren(fan,mount);}
 function openYearbook(year=selectedYear,month=null){selectedYear=year;yearPhotos=recordCatalog().photos.filter(p=>p.date.startsWith(String(year)));({byDate:yearPhotosByDate,monthTotals:yearMonthTotals}=indexYearPhotos(yearPhotos));$('yearReader').hidden=false;document.body.classList.add('lock');$('app').inert=true;document.querySelector('.bottom-nav').inert=true;$('annualReaderTitle').textContent=year+' 年鉴';$('yearMonths').replaceChildren();for(let m=0;m<12;m++){const btn=el('button','month-tab',String(m+1).padStart(2,'0'));btn.setAttribute('aria-label',`跳到${m+1}月`);btn.dataset.month=m;btn.onclick=()=>{stopAutoTurn();if(yearEngine){yearEngine.cancelTurn();yearEngine.turnToPage(m+1);updateYearChrome();}};$('yearMonths').append(btn);}mountYearEngine(month);$('closeYearReader').focus();}
 function yearViewportChanged(){return mountedYearWidth!==innerWidth||mountedYearHeight!==innerHeight;}
 function mountYearEngine(month=null){
@@ -442,7 +474,7 @@ function closeYearbook(){
  if(!$('dialogLayer').hidden&&$('dayPhotoList'))closeDialog();
  destroyYearEngine();yearPhotosByDate.clear();yearMonthTotals.fill(0);$('yearReader').hidden=true;$('app').inert=false;document.querySelector('.bottom-nav').inert=false;document.body.classList.remove('lock');renderYearShelf();$('openAnnual').focus();
 }
-function showMonthPhotos(){stopAutoTurn();if(!yearEngine)return;const months=yearEngine.getVisiblePages().filter(i=>i>=1&&i<=12);const photos=yearPhotos.filter(p=>months.includes(Number(p.date.slice(5,7))));openPhotoList(photos,months.map(m=>m+'月').join(' · ')+'的影像');}
+function showMonthPhotos(){if(!yearEngine)return;const months=yearEngine.getVisiblePages().filter(i=>i>=1&&i<=12);const photos=yearPhotos.filter(p=>months.includes(Number(p.date.slice(5,7))));openPhotoList(photos,months.map(m=>m+'月').join(' · ')+'的影像');}
 let resumePhotoList=null;
 function openPhotoList(photos,title){
  openDialog(title,'<div id="dayPhotoList" class="day-photo-list"></div>');
@@ -479,7 +511,7 @@ function openPhotoList(photos,title){
  });
  list.append(rows);
 }
-function showPhoto(photos,index){if(!photos?.length)return;resumePhotoList=null;stopAutoTurn();photoSet=photos;photoAt=index;$('photoViewer').hidden=false;document.body.classList.add('lock');$('yearReader').inert=true;$('app').inert=true;document.querySelector('.bottom-nav').inert=true;updatePhotoViewer();$('closePhotoViewer').focus();}
+function showPhoto(photos,index){if(!photos?.length)return;resumePhotoList=null;photoSet=photos;photoAt=index;$('photoViewer').hidden=false;document.body.classList.add('lock');$('yearReader').inert=true;$('app').inert=true;document.querySelector('.bottom-nav').inert=true;updatePhotoViewer();$('closePhotoViewer').focus();}
 function updatePhotoViewer(){
  const photo=photoSet[photoAt],video=isVideo(photo);
  $('fullPhoto').alt=video?'视频封面':photo.caption||'完整照片';
@@ -568,8 +600,29 @@ yearAutoTurn.id='yearAutoTurn';yearAutoTurn.type='button';
 yearAutoTurn.setAttribute('aria-pressed','false');
 yearAutoTurn.onclick=toggleAutoTurn;
 $('monthPhotos').parentElement.append(yearAutoTurn);
-$('yearBookFrame').addEventListener('pointerdown',()=>{if(autoTurnEnabled)stopAutoTurn();},{passive:true});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAutoTurn();});window.addEventListener('blur',stopAutoTurn);$('monthPhotos').onclick=showMonthPhotos;$('yearCoverPick').onclick=$('yearChangeCover').onclick=chooseYearCover;$('closePhotoViewer').onclick=closePhotoViewer;$('fullPhotoPrev').onclick=()=>movePhotoViewer(-1);$('fullPhotoNext').onclick=()=>movePhotoViewer(1);$('yearCoverBack').onclick=()=>{stopAutoTurn();yearEngine.cancelTurn();yearEngine.turnToPage(0);updateYearChrome();};$('createThemeBook').onclick=()=>{switchTab('albums');newBook();};$('viewMyAlbums').onclick=()=>switchTab('albums');
+const yearPlayShortcut=el('button','icon');
+yearPlayShortcut.id='yearPlayShortcut';
+yearPlayShortcut.type='button';
+const yearPlayGlyph=el('span');
+yearPlayGlyph.id='yearPlayGlyph';
+yearPlayGlyph.setAttribute('aria-hidden','true');
+yearPlayShortcut.append(yearPlayGlyph);
+yearPlayShortcut.onclick=toggleAutoTurn;
+$('yearReader').querySelector('.year-reader-actions').prepend(yearPlayShortcut);
+syncAutoTurnButton();
+$('yearBookFrame').addEventListener('pointerdown',event=>{
+ yearTouchPointers.add(event.pointerId);
+ if(autoTurnEnabled&&yearEngine?.isAnimating())yearEngine.cancelTurn();
+ queueAutoTurn();
+},{passive:true,capture:true});
+for(const type of ['pointerup','pointercancel'])document.addEventListener(type,event=>{
+ if(yearTouchPointers.delete(event.pointerId))queueAutoTurn();
+},true);
+const yearAutoTurnVisibility=new MutationObserver(queueAutoTurn);
+for(const id of ['dialogLayer','photoViewer','busy'])yearAutoTurnVisibility.observe($(id),{attributes:true,attributeFilter:['hidden']});
+document.addEventListener('visibilitychange',queueAutoTurn);
+window.addEventListener('blur',()=>{yearTouchPointers.clear();stopAutoTurn();});
+$('monthPhotos').onclick=showMonthPhotos;$('yearCoverPick').onclick=$('yearChangeCover').onclick=chooseYearCover;$('closePhotoViewer').onclick=closePhotoViewer;$('fullPhotoPrev').onclick=()=>movePhotoViewer(-1);$('fullPhotoNext').onclick=()=>movePhotoViewer(1);$('yearCoverBack').onclick=()=>{stopAutoTurn();yearEngine.cancelTurn();yearEngine.turnToPage(0);updateYearChrome();};$('createThemeBook').onclick=()=>{switchTab('albums');newBook();};$('viewMyAlbums').onclick=()=>switchTab('albums');
 $('nightMode').onchange=async()=>{state.settings.light=!$('nightMode').checked;applyYearPrefs();await save();};$('reduceMotion').onchange=async()=>{state.settings.reduce=$('reduceMotion').checked;document.body.classList.toggle('reduced',state.settings.reduce);await save();if(!$('yearReader').hidden)mountYearEngine();};
 for(const btn of document.querySelectorAll('[data-tab]'))btn.onclick=()=>switchTab(btn.dataset.tab);
 document.addEventListener('keydown',e=>{
@@ -5206,10 +5259,22 @@ class WebGLYearEngine {
   const slots=calendarSlots(this.year,month);while(slots.slice(-7).every(d=>!d))slots.splice(-7);
   const x0=pad,y0=160,gap=6,w=(W-pad*2)/7,h=(H-y0-60)/(slots.length/7);ctx.font='22px sans-serif';ctx.textAlign='center';
   ['一','二','三','四','五','六','日'].forEach((day,i)=>{ctx.fillStyle=i>4?accent:'#77766f';ctx.fillText(day,x0+(i+.5)*w,132);});
-  for(let i=0;i<slots.length;i++){
-   if(this.disposed)return canvas;const day=slots[i];if(!day)continue;const x=x0+(i%7)*w,y=y0+Math.floor(i/7)*h,date=`${this.year}-${String(index).padStart(2,'0')}-${String(day).padStart(2,'0')}`,photos=this.byDate.get(date)||[];
+  const datePrefix=`${this.year}-${String(index).padStart(2,'0')}-`;
+  const cells=slots.flatMap((day,i)=>{
+   if(!day)return [];
+   const date=datePrefix+String(day).padStart(2,'0');
+   return [{day,date,photos:this.byDate.get(date)||[],x:x0+(i%7)*w,y:y0+Math.floor(i/7)*h}];
+  });
+  const covers=cells.filter(cell=>cell.photos.length);
+  for(let i=0;i<covers.length;i+=6){
+   await Promise.all(covers.slice(i,i+6).map(async cell=>{
+    cell.preview=await this.image(mediaThumbnail(cell.photos[0]));
+   }));
+   if(this.disposed)return canvas;
+  }
+  for(const {day,date,photos,x,y,preview} of cells){
    ctx.fillStyle='#f0eee8';ctx.fillRect(x,y,w-gap,h-gap);canvas.dayHits.push({x,y,w:w-gap,h:h-gap,date});
-   if(photos.length){this.drawImage(ctx,await this.image(mediaThumbnail(photos[0])),x,y,w-gap,h-gap);ctx.fillStyle='#0008';ctx.fillRect(x,y,w-gap,36);}
+   if(photos.length){this.drawImage(ctx,preview,x,y,w-gap,h-gap);ctx.fillStyle='#0008';ctx.fillRect(x,y,w-gap,36);}
    ctx.fillStyle=photos.length?'#fff':'#45463f';ctx.font='500 26px sans-serif';ctx.textAlign='left';ctx.fillText(String(day),x+9,y+28);
    if(!photos.length){ctx.fillStyle='#b4b3a9';ctx.font='28px sans-serif';ctx.textAlign='center';ctx.fillText('+',x+(w-gap)/2,y+(h-gap)*.62);}
    if(photos.length>1){ctx.textAlign='left';ctx.font='18px sans-serif';ctx.fillStyle='#fff';ctx.fillText('+'+(photos.length-1),x+8,y+h-14);}

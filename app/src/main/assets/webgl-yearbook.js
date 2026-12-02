@@ -53,10 +53,22 @@ class WebGLYearEngine {
   const slots=calendarSlots(this.year,month);while(slots.slice(-7).every(d=>!d))slots.splice(-7);
   const x0=pad,y0=160,gap=6,w=(W-pad*2)/7,h=(H-y0-60)/(slots.length/7);ctx.font='22px sans-serif';ctx.textAlign='center';
   ['一','二','三','四','五','六','日'].forEach((day,i)=>{ctx.fillStyle=i>4?accent:'#77766f';ctx.fillText(day,x0+(i+.5)*w,132);});
-  for(let i=0;i<slots.length;i++){
-   if(this.disposed)return canvas;const day=slots[i];if(!day)continue;const x=x0+(i%7)*w,y=y0+Math.floor(i/7)*h,date=`${this.year}-${String(index).padStart(2,'0')}-${String(day).padStart(2,'0')}`,photos=this.byDate.get(date)||[];
+  const datePrefix=`${this.year}-${String(index).padStart(2,'0')}-`;
+  const cells=slots.flatMap((day,i)=>{
+   if(!day)return [];
+   const date=datePrefix+String(day).padStart(2,'0');
+   return [{day,date,photos:this.byDate.get(date)||[],x:x0+(i%7)*w,y:y0+Math.floor(i/7)*h}];
+  });
+  const covers=cells.filter(cell=>cell.photos.length);
+  for(let i=0;i<covers.length;i+=6){
+   await Promise.all(covers.slice(i,i+6).map(async cell=>{
+    cell.preview=await this.image(mediaThumbnail(cell.photos[0]));
+   }));
+   if(this.disposed)return canvas;
+  }
+  for(const {day,date,photos,x,y,preview} of cells){
    ctx.fillStyle='#f0eee8';ctx.fillRect(x,y,w-gap,h-gap);canvas.dayHits.push({x,y,w:w-gap,h:h-gap,date});
-   if(photos.length){this.drawImage(ctx,await this.image(mediaThumbnail(photos[0])),x,y,w-gap,h-gap);ctx.fillStyle='#0008';ctx.fillRect(x,y,w-gap,36);}
+   if(photos.length){this.drawImage(ctx,preview,x,y,w-gap,h-gap);ctx.fillStyle='#0008';ctx.fillRect(x,y,w-gap,36);}
    ctx.fillStyle=photos.length?'#fff':'#45463f';ctx.font='500 26px sans-serif';ctx.textAlign='left';ctx.fillText(String(day),x+9,y+28);
    if(!photos.length){ctx.fillStyle='#b4b3a9';ctx.font='28px sans-serif';ctx.textAlign='center';ctx.fillText('+',x+(w-gap)/2,y+(h-gap)*.62);}
    if(photos.length>1){ctx.textAlign='left';ctx.font='18px sans-serif';ctx.fillStyle='#fff';ctx.fillText('+'+(photos.length-1),x+8,y+h-14);}
