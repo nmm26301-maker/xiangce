@@ -22,9 +22,19 @@ const fs=require('node:fs');
  await page.locator('#photoInput').setInputFiles([{name:'一张照片.jpg',mimeType:'image/jpeg',buffer:img},{name:'第二张.jpg',mimeType:'image/jpeg',buffer:img}]);
  await page.waitForSelector('#busy[hidden]',{state:'attached'});await page.waitForSelector('.paper-page:visible .page-image');assert.equal(await page.locator('.thumb').count(),2);
  await openReaderTools(page);await page.locator('#editPage').click();await page.locator('#caption').fill('相册第一张');await page.locator('#pageForm .primary').click();await page.waitForSelector('#dialogLayer[hidden]',{state:'attached'});
- // Pointer gesture: next and previous, including live transform feedback.
- await page.mouse.move(300,350);await page.mouse.down();await page.mouse.move(120,350,{steps:12});await page.mouse.up();await page.waitForFunction(()=>document.querySelector('#pageIndicator strong')?.textContent==='02');
- await page.mouse.move(100,350);await page.mouse.down();await page.mouse.move(290,350,{steps:12});await page.mouse.up();await page.waitForFunction(()=>document.querySelector('#pageIndicator strong')?.textContent==='01');
+ // Close the tools panel before dragging on the reading surface.
+ await page.locator('#readerToolsToggle').click();
+ await page.locator('#readerToolsPanel').waitFor({state:'hidden'});
+ async function dragReader(from,to){
+  await page.waitForFunction(()=>customEngine?.isReady()&&!customEngine.isAnimating());
+  const surface=await page.locator('#stage').boundingBox(),y=surface.y+surface.height/2;
+  await page.mouse.move(surface.x+surface.width*from,y);
+  await page.mouse.down();
+  await page.mouse.move(surface.x+surface.width*to,y,{steps:12});
+  await page.mouse.up();
+ }
+ await dragReader(.8,.25);await page.waitForFunction(()=>document.querySelector('#pageIndicator strong')?.textContent==='02');
+ await dragReader(.22,.77);await page.waitForFunction(()=>document.querySelector('#pageIndicator strong')?.textContent==='01');
  await openReaderTools(page);await page.locator('#editPage').click();await page.locator('#removePage').click();await page.locator('#keepPhoto').click();assert.equal(await page.locator('.thumb').count(),2);
  await page.locator('#closeReader').click();await page.reload();await page.waitForSelector('.year-option');await page.evaluate(()=>{state.settings.bookRenderer='curl';state.settings.customRenderer='curl';});await page.locator('[data-tab="albums"]').click();await page.waitForSelector('.album-card');assert.equal(await page.locator('.album-card').count(),3);await page.locator('#continueBook').click();assert.equal(await page.locator('.thumb').count(),2);assert.equal(await page.locator('.paper-page:visible .page-caption').innerText(),'相册第一张');await page.locator('#closeReader').click();
  await page.locator('[data-tab="settings"]').click();await page.locator('#nightMode').check();await page.locator('#reduceMotion').check();await page.locator('#flipSpeed').selectOption('550');assert.equal(await page.locator('body:not(.light).reduced').count(),1);
