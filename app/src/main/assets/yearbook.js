@@ -467,15 +467,64 @@ $('restoreBtn').insertAdjacentHTML('afterend','<p class="notice">备份包含自
 $('exportAll').innerHTML=icon('download')+'导出自建相册';$('backupBtn').setAttribute('aria-label','备份自建相册');
 tab='years';switchTab('years');if(typeof state!=='undefined'&&state)initYearbook();
 // Reuse the same tested curl engine for custom photo books; discard v1's hand-written gesture handlers.
-let customEngine=null;
+let customEngine=null,syncCustomPhotoWindow=null;
 const oldStage=$('stage'),freshStage=oldStage.cloneNode(false);oldStage.replaceWith(freshStage);
-const renderCustomV1=renderReader;
-function destroyCustomEngine(){if(customEngine){try{customEngine.cancelTurn();customEngine.destroy();}catch{}customEngine=null;}if(!$('stage')){const replacement=el('div','book-stage');replacement.id='stage';$('reader').querySelector('.reader-topnote').after(replacement);}}
-function updateCustomChrome(){if(!customEngine||!current())return;pageIndex=customEngine.getCurrentPageIndex();state.positions[current().id]=pageIndex;const count=current().pages.length;$('prevPage').disabled=!customEngine.canTurn('prev');$('nextPage').disabled=!customEngine.canTurn('next');$('pageIndicator').replaceChildren(el('strong',null,String(pageIndex+1).padStart(2,'0')),document.createTextNode('/ '+String(count).padStart(2,'0')));for(const [i,btn]of [...$('thumbnails').children].entries()){btn.classList.toggle('active',i===pageIndex);btn.setAttribute('aria-pressed',String(i===pageIndex));}}
-renderReader=function(){destroyCustomEngine();renderCustomV1();const b=current();if(!b?.pages.length)return;if(state.settings.customRenderer==='webgl'&&typeof mountWebGLCustomBook==='function'){mountWebGLCustomBook(b,pageIndex);return;}const mount=$('stage'),initialPage=pageIndex;mount.replaceChildren();mount.style.aspectRatio='auto';mount.style.minHeight='0';const fullscreen=$('reader').classList.contains('fullscreen-reader'),width=fullscreen?Math.max(160,$('reader').clientWidth):Math.max(220,Math.min(innerWidth<800?310:350,innerWidth-56)),height=fullscreen?Math.max(160,$('reader').clientHeight):Math.round(width/0.75);for(let i=0;i<b.pages.length;i++){const leaf=el('div','photo-leaf');leaf.append(pageNode(b.pages[i],i));mount.append(leaf);}try{customEngine=new FlipBookEngine.PageFlip(mount,{width,height,sizing:'fixed',usePortrait:true,hardCovers:false,flippingTime:reduced()?0:state.settings.speed,pageBackground:'#fffaf0',maxShadowOpacity:.45,respectReducedMotion:true,allowTouchScroll:false,respectInteractiveContent:false,flipOnClick:'never'});customEngine.on('flip',()=>{updateCustomChrome();save();});customEngine.loadFromHTML(mount.querySelectorAll('.photo-leaf'));customEngine.turnToPage(Math.min(initialPage,b.pages.length-1));updateCustomChrome();bindSlowTouchTurn(mount,()=>customEngine);}catch(err){console.error(err);showToast('相册翻页加载失败，请重新打开。',true);}};
+const renderCustomV1=renderReader,slowTurnMounts=new WeakSet();
+function destroyCustomEngine(){
+ syncCustomPhotoWindow=null;
+ if(customEngine){try{customEngine.cancelTurn();customEngine.destroy();}catch{}customEngine=null;}
+ if(!$('stage')){const replacement=el('div','book-stage');replacement.id='stage';$('reader').querySelector('.reader-topnote').after(replacement);}
+}
+function updateCustomChrome(){
+ const book=current();
+ if(!customEngine||!book)return;
+ pageIndex=customEngine.getCurrentPageIndex();state.positions[book.id]=pageIndex;
+ $('prevPage').disabled=!customEngine.canTurn('prev');$('nextPage').disabled=!customEngine.canTurn('next');
+ $('pageIndicator').replaceChildren(el('strong',null,String(pageIndex+1).padStart(2,'0')),document.createTextNode('/ '+String(book.pages.length).padStart(2,'0')));
+ renderReaderThumbnails(book);
+ syncCustomPhotoWindow?.(customEngine.getVisiblePages());
+}
+renderReader=function(){
+ destroyCustomEngine();renderCustomV1();
+ const book=current();
+ if(!book?.pages.length)return;
+ if(state.settings.customRenderer==='webgl'&&typeof mountWebGLCustomBook==='function'){mountWebGLCustomBook(book,pageIndex);return;}
+ const mount=$('stage'),initialPage=pageIndex,leaves=[],images=[];
+ mount.replaceChildren();mount.style.aspectRatio='auto';mount.style.minHeight='0';
+ const fullscreen=$('reader').classList.contains('fullscreen-reader');
+ const width=fullscreen?Math.max(160,$('reader').clientWidth):Math.max(220,Math.min(innerWidth<800?310:350,innerWidth-56));
+ const height=fullscreen?Math.max(160,$('reader').clientHeight):Math.round(width/0.75);
+ for(const [index,photo] of book.pages.entries()){
+  const leaf=el('div','photo-leaf'),paper=pageNode(photo,index,false);
+  const image=paper.querySelector('.page-image');
+  image.loading='eager';images.push(image);leaf.append(paper);leaves.push(leaf);
+ }
+ let firstLoaded=0,endLoaded=0;
+ syncCustomPhotoWindow=(pages)=>{
+  if(!pages.length)return;
+  const first=Math.max(0,Math.min(...pages)-2),end=Math.min(images.length,Math.max(...pages)+3);
+  for(let index=firstLoaded;index<endLoaded;index++){
+   if(index<first||index>=end)images[index].removeAttribute('src');
+  }
+  for(let index=first;index<end;index++){
+   if(index<firstLoaded||index>=endLoaded)images[index].src=book.pages[index].src;
+  }
+  firstLoaded=first;endLoaded=end;
+ };
+ syncCustomPhotoWindow([initialPage]);
+ mount.append(...leaves);
+ try{
+  const engine=new FlipBookEngine.PageFlip(mount,{width,height,sizing:'fixed',usePortrait:true,hardCovers:false,flippingTime:reduced()?0:state.settings.speed,pageBackground:'#fffaf0',maxShadowOpacity:.45,respectReducedMotion:true,allowTouchScroll:false,respectInteractiveContent:false,flipOnClick:'never',startPage:initialPage});
+  customEngine=engine;
+  engine.on('flip',()=>{updateCustomChrome();save();});
+  engine.loadFromHTML(leaves);
+  engine.turnToPage(initialPage);updateCustomChrome();
+  if(!slowTurnMounts.has(mount)){bindSlowTouchTurn(mount,()=>customEngine);slowTurnMounts.add(mount);}
+ }catch(err){console.error(err);showToast('相册翻页加载失败，请重新打开。',true);}
+};
 const cancelV1=cancelFlip;cancelFlip=function(){cancelV1();customEngine?.cancelTurn();};
 turn=async function(direction){if(!customEngine)return;if(direction>0)customEngine.flipNext();else customEngine.flipPrev();};
-jump=function(index){if(!customEngine)return;customEngine.cancelTurn();customEngine.turnToPage(index);updateCustomChrome();save();};
+jump=function(index){if(!customEngine)return;customEngine.cancelTurn();syncCustomPhotoWindow?.([index]);customEngine.turnToPage(index);updateCustomChrome();save();};
 const closeCustomV1=closeReader;closeReader=function(){destroyCustomEngine();closeCustomV1();};$('closeReader').onclick=closeReader;
 const addPhotoV1=$('addPhoto').onclick;$('addPhoto').onclick=()=>addPhotoV1();
 // Virtual HTTPS origin serves native assets and previews locally; there is no network request.

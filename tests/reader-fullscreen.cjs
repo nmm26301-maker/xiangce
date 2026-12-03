@@ -46,7 +46,44 @@ async function checkPhoto(page,viewport,label){
   await p.keyboard.press('Escape');assert.equal(await p.evaluate(()=>pageIndex),2);assert.equal(await p.evaluate(()=>fullscreenRequests.at(-1)),false);
   await p.locator('#readerToolsToggle').click();await p.locator('#customRenderMode').click();await p.waitForFunction(()=>customEngine&&!customEngine.isWebGL&&customEngine.isReady());
   await p.locator('#readerToolsToggle').click();await checkPhoto(p,{width:390,height:844},'compatible');
-  await p.locator('#closeReader').click();assert.equal(await p.evaluate(()=>fullscreenRequests.at(-1)),false);assert.deepEqual(errors,[]);
+  await p.evaluate(()=>{
+   const book=current();
+   book.pages=Array.from({length:420},(_,i)=>({
+    id:'long-page-'+i,src:VIDEO_PLACEHOLDER,date:`2026-10-${String(1+i%20).padStart(2,'0')}`,
+    filename:`长相册第${i+1}张.jpg`,layout:'classic'
+   }));
+   pageIndex=200;renderReader();
+  });
+  await p.waitForFunction(()=>customEngine?.getCurrentPageIndex()===200&&customEngine.isReady());
+  assert.equal(await p.locator('#thumbnails .thumb').count(),24);
+  assert.ok(await p.locator('#stage .page-image[src]').count()<=6);
+  assert.equal(await p.locator('#thumbnails [aria-pressed="true"]').getAttribute('data-reader-page'),'200');
+  if(await p.locator('#readerToolsToggle').getAttribute('aria-expanded')==='false')await p.locator('#readerToolsToggle').click();
+  await p.locator('#readerAlbumPicker').click();
+  await p.locator('#photoPickerSearch').fill('长相册第240张');
+  await p.locator('#photoPickerGrid [data-photo-index="239"]').click();
+  await p.waitForFunction(()=>pageIndex===239);
+  assert.ok(await p.locator('#stage .page-image[data-photo-index="239"][src]').count()>0);
+  assert.equal(await p.locator('#stage .page-image[data-photo-index="200"][src]').count(),0);
+  await p.locator('#nextPage').click();
+  await p.waitForFunction(()=>pageIndex===240);
+  assert.equal(await p.locator('#thumbnails [aria-pressed="true"]').getAttribute('data-reader-page'),'240');
+
+  await p.locator('#closeReader').click();assert.equal(await p.evaluate(()=>fullscreenRequests.at(-1)),false);
+  await p.locator('[data-tab="memories"]').click();
+  const dates=p.locator('#timeline .memory-row');
+  assert.equal(await dates.count(),12);
+  const date=await dates.first().locator('.memory-date').innerText();
+  assert.equal(await dates.first().locator('.memory-photos img').count(),12);
+  await dates.first().locator('.memory-more').click();
+  assert.equal(await p.locator('#dayPhotoList button').count(),21);
+  await p.locator('#dayPhotoList button').first().click();
+  await p.locator('#closePhotoViewer').click();
+  assert.equal(await p.locator('#dayPhotoList').isVisible(),true);
+  await p.locator('#closeDialog').click();
+  await p.getByRole('button',{name:'下一页记录'}).click();
+  assert.notEqual(await dates.first().locator('.memory-date').innerText(),date);
+  assert.deepEqual(errors,[]);
   console.log('PASS complete photos, all four corners, unchanged aspect, centered black bars, viewport sizes, compatible reader, 3D curl, metadata and no forced Android fullscreen. Native system bars mocked.');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1)});

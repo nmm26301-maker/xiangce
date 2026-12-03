@@ -406,8 +406,8 @@ window.closeCollectionSearch=()=>{
 };
 // All photo entry points use the same viewer, including photos without a date.
 const previewPageNode=pageNode;
-pageNode=function(p,index){
- const node=previewPageNode(p,index),image=node.querySelector('.page-image');
+pageNode=function(p,index,loadImage=true){
+ const node=previewPageNode(p,index,loadImage),image=node.querySelector('.page-image');
  image.dataset.photoIndex=index;image.tabIndex=0;image.setAttribute('role','button');
  image.setAttribute('aria-label','放大查看'+(p.caption||'第'+(index+1)+'张照片'));
  return node;
@@ -421,17 +421,6 @@ bindPhotoTap($('yearBookFrame'),'[data-action="day"]',target=>{
  if(!yearEngine)return;
  yearEngine.cancelTurn();openJournalDay(target.dataset.date);
 });
-const timelinePhotos=renderTimeline;
-renderTimeline=function(){
- timelinePhotos();
- const groups=new Map();
- for(const b of state.books)for(const p of b.pages){const key=p.date||'未标注';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(p);}
- const sorted=[...groups].sort(([a],[b])=>b.localeCompare(a));
- for(const [i,row]of [...$('timeline').children].entries()){
-  const photos=sorted[i]?.[1];if(!photos)continue;
-  for(const [j,button]of [...row.querySelectorAll('.memory-photos button')].entries())button.onclick=()=>showPhoto(photos,j);
- }
-};
 // Keep keyboard focus and arrows inside the viewer; the underlying book stays still.
 $('photoViewer').addEventListener('keydown',e=>{
  if(e.key==='Tab'){

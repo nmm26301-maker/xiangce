@@ -98,3 +98,7 @@
 .photo-management-actions[hidden]{display:none}
 .photo-management .secondary{min-height:38px;padding:5px 10px;font-size:13px}
 .photo-picker-card[aria-pressed="true"]{outline:3px solid var(--gold);outline-offset:-4px}
+
+.memory-more{grid-column:2;justify-self:start;margin:0 0 6px 8px}
+
+.timeline-page{display:grid;gap:12px}

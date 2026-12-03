@@ -6,7 +6,12 @@ const readerToolsToggle=el('button','icon reader-tools-toggle');readerToolsToggl
 readerToolsToggle.setAttribute('aria-label','展开相册操作');readerToolsToggle.setAttribute('aria-expanded','false');readerToolsToggle.setAttribute('aria-controls','readerToolsPanel');
 readerToolsToggle.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>';
 fullscreenReader.append(readerToolsToggle);
-function setReaderTools(open){fullscreenReader.classList.toggle('tools-open',open);readerToolsToggle.setAttribute('aria-expanded',String(open));readerToolsToggle.setAttribute('aria-label',open?'收起相册操作':'展开相册操作');}
+function setReaderTools(open){
+ fullscreenReader.classList.toggle('tools-open',open);
+ readerToolsToggle.setAttribute('aria-expanded',String(open));
+ readerToolsToggle.setAttribute('aria-label',open?'收起相册操作':'展开相册操作');
+ if(open){const book=current();if(book?.pages.length)renderReaderThumbnails(book);}
+}
 readerToolsToggle.onclick=()=>setReaderTools(!fullscreenReader.classList.contains('tools-open'));
 let nativeReadingFullscreen=null;
 function syncReadingFullscreen(){
@@ -41,7 +46,20 @@ new ResizeObserver(resizeFullscreenReader).observe(fullscreenReader);
 window.addEventListener('resize',resizeFullscreenReader);
 
 // Keep annotations available without painting over the complete photograph.
+const readerAlbumPicker=el('button','secondary','查找并跳转到页面');
+readerAlbumPicker.id='readerAlbumPicker';readerAlbumPicker.type='button';readerTools.append(readerAlbumPicker);
+readerAlbumPicker.onclick=()=>{
+ const book=current();
+ if(!book||book.pages.length<2)return;
+ browsePhotoPicker('选择相册页',book.pages,{query:'',kind:'all',page:0},pageIndex,index=>{
+  setReaderTools(false);readerToolsToggle.focus();jump(index);
+ });
+};
 const readerPhotoDetails=el('p','reader-photo-details');readerPhotoDetails.id='readerPhotoDetails';readerTools.append(readerPhotoDetails);
 const fitPhotoChrome=updateCustomChrome;
-function updateReaderPhotoDetails(){const photo=current()?.pages[pageIndex];readerPhotoDetails.textContent=photo?[photo.caption,photo.date].filter(Boolean).join(' · '):'';}
+function updateReaderPhotoDetails(){
+ const book=current(),photo=book?.pages[pageIndex];
+ readerAlbumPicker.hidden=!book||book.pages.length<2;
+ readerPhotoDetails.textContent=photo?[photo.caption,photo.date].filter(Boolean).join(' · '):'';
+}
 updateCustomChrome=function(){fitPhotoChrome();updateReaderPhotoDetails();};
