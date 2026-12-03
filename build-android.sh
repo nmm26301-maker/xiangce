@@ -14,10 +14,18 @@ java sun.tools.jar.Main cf build/classes.jar -C build/classes .
 cp build/resources.apk build/unsigned.apk
 (cd build/dex && zip -q -u ../unsigned.apk classes.dex)
 "$build_tools/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
-if [[ ! -f signing/flipyear-debug.jks ]]; then
- keytool -genkeypair -keystore signing/flipyear-debug.jks -storepass android -keypass android -alias androiddebugkey -dname 'CN=FlipYear Development' -keyalg RSA -keysize 2048 -validity 10000
-fi
+key=signing/flipyear-debug.jks
+[[ -f "$key" ]] || { echo '缺少旧版覆盖安装签名文件。' >&2; exit 1; }
 version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("app/src/main/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
 apk="FlipYear-v${version}.apk"
-"$build_tools/apksigner" sign --ks signing/flipyear-debug.jks --ks-pass pass:android --ks-key-alias androiddebugkey --out "$apk" build/aligned.apk
-"$build_tools/apksigner" verify --verbose "$apk"
+signed="build/$apk"
+"$build_tools/apksigner" sign --ks "$key" --ks-pass pass:android --ks-key-alias androiddebugkey --out "$signed" build/aligned.apk
+"$build_tools/apksigner" verify --verbose --print-certs "$signed" | tee build/apk-signature.txt
+grep -Fxq 'Signer #1 certificate SHA-256 digest: bc1f2cbc5fbfd8a72b23d7517135eb507f89c45b861ba0da2410b060a75e4ab7' build/apk-signature.txt || {
+    echo '签名与旧版覆盖安装证书不匹配。' >&2
+    exit 1
+}
+"$build_tools/aapt2" dump badging "$signed" | awk '/^package:/{print}' > build/apk-version.txt
+python3 scripts/verify-release.py build/apk-version.txt
+mv "$signed" "$apk"
+sha256sum "$apk" > build/SHA256SUMS

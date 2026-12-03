@@ -48,10 +48,10 @@ public final class OriginalMedia {
         if (token.length() > 100) { inspection = ""; return; }
         worker.execute(() -> {
             if (!token.equals(inspection)) return;
-            boolean found = false; String status = "未检测到受支持的 JPEG 实况；可手动关联 MOV / MP4";
+            boolean found = false; String status = "未检测到受支持的动态照片，可手动关联 MOV / MP4";
             try { found = withSource(id, (channel, base, length) -> MotionPhoto.find(channel, base, length) != null); }
             catch (Exception e) { status = "暂无法读取实况，请检查原文件和访问权限"; }
-            if (token.equals(inspection)) sink.script("window.onPhotoMotion && window.onPhotoMotion(" + JSONObject.quote(token) + "," + found + "," + JSONObject.quote(found ? "JPEG 实况照片" : status) + ")");
+            if (token.equals(inspection)) sink.script("window.onPhotoMotion && window.onPhotoMotion(" + JSONObject.quote(token) + "," + found + "," + JSONObject.quote(found ? "动态照片 · 内嵌视频" : status) + ")");
         });
     }
     @JavascriptInterface public void playMotion(String id) {
@@ -79,15 +79,33 @@ public final class OriginalMedia {
     }
     private interface Source<T> { T read(FileChannel channel, long base, long length) throws Exception; }
     private <T> T withSource(String id, Source<T> action) throws Exception {
-        try (AssetFileDescriptor asset = activity.getContentResolver().openAssetFileDescriptor(photoUri(activity, id), "r")) {
+        Uri source = photoUri(activity, id);
+        try (AssetFileDescriptor asset = activity.getContentResolver().openAssetFileDescriptor(source, "r")) {
             if (asset == null) throw new IOException("原文件不可用");
             try (FileInputStream in = asset.createInputStream()) {
-                long base = asset.getStartOffset(), length = asset.getDeclaredLength();
-                if (length < 0) length = in.getChannel().size() - base;
-                return action.read(in.getChannel(), base, length);
+                long base = asset.getStartOffset(), length;
+                FileChannel channel = in.getChannel();
+                try {
+                    channel.position();
+                    length = asset.getDeclaredLength();
+                    if (length < 0) length = channel.size() - base;
+                } catch (IOException nonSeekable) {
+                    return withSeekableCopy(in, action);
+                }
+                return action.read(channel, base, length);
             }
         }
     }
+
+    private <T> T withSeekableCopy(InputStream source, Source<T> action) throws Exception {
+        File temp = File.createTempFile("motion-read-", ".tmp", activity.getCacheDir());
+        try {
+            long length;
+            try (OutputStream output = new FileOutputStream(temp)) { length = AlbumArchive.copy(source, output, AlbumArchive.MAX_VIDEO); }
+            try (FileInputStream input = new FileInputStream(temp)) { return action.read(input.getChannel(), 0, length); }
+        } finally { temp.delete(); }
+    }
+
     @JavascriptInterface public void exportOriginal(String id, String name, String checksum, long size) {
         if (!exporting.compareAndSet(false, true)) return;
         worker.execute(() -> {

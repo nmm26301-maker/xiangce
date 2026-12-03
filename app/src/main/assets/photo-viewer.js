@@ -229,7 +229,7 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
  $('photoPicker').innerHTML=`
   <div class="photo-picker-tools">
    <div class="photo-picker-searchbox">
-    <input type="search" id="photoPickerSearch" aria-label="按日期、文件名或备注查找" placeholder="搜索日期、文件名或备注" autocomplete="off" enterkeyhint="search">
+    <input type="search" id="photoPickerSearch" aria-label="按日期、文件名、相册名或备注查找" placeholder="搜索日期、文件名、相册名或备注" autocomplete="off" enterkeyhint="search">
     <button type="button" class="icon" id="photoPickerClear" aria-label="清除搜索" title="清除搜索" hidden>${icon('close')}</button>
    </div>
    <div class="photo-picker-filters">
@@ -249,15 +249,30 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
   <div class="photo-picker-grid" id="photoPickerGrid" role="group" aria-label="照片和视频"></div>
   <p class="photo-picker-empty" id="photoPickerEmpty" hidden>没有符合条件的影像</p>`;
  const search=$('photoPickerSearch'),clear=$('photoPickerClear');
+ const management=window.installCollectionActions?.(filters,photos,$('photoPicker'));
+ let sourceFilter;
+ if(filters.source!==undefined){
+  $('photoPickerFiltersSource')?.remove();
+  sourceFilter=el('select','photo-picker-source');
+  sourceFilter.id='photoPickerFiltersSource';
+  sourceFilter.setAttribute('aria-label','影像来源');
+  for(const [value,label] of [['all','全部来源'],['device','系统相册'],['daily','每日照片'],['book','自建相册']]){
+   const option=el('option',null,label);option.value=value;sourceFilter.append(option);
+  }
+  sourceFilter.value=filters.source;
+  $('photoPicker').querySelector('.photo-picker-filters').after(sourceFilter);
+  sourceFilter.onchange=()=>{filters.source=sourceFilter.value;applyFilters();};
+ }
  const typeButtons=[...$('photoPicker').querySelectorAll('[data-kind]')];
  const grid=$('photoPickerGrid'),range=$('photoPickerRange');
  const prev=$('photoPickerPrev'),next=$('photoPickerNext');
- const pageSize=48,media=photos.map((photo,index)=>{
+ const pageSize=48,media=filters.media||photos.map((photo,index)=>{
   const date=typeof photo.date==='string'?photo.date:'';
   const day=validPhotoDate(date)?Number(date.slice(5,7))+'月'+Number(date.slice(8))+'日':'';
-  const text=[photo.filename,photo.caption,date,date.replaceAll('-',''),day].filter(Boolean).join(' ');
+  const text=[photo.filename,photo.caption,photo.bucket,photo.bookTitle,date,date.replaceAll('-',''),day].filter(Boolean).join(' ');
   return {photo,index,kind:isVideo(photo)?'video':'photo',searchText:normalizePhotoSearch(text)};
  });
+ if(filters.source!==undefined)filters.media=media;
  let matches=[];
  search.value=filters.query;
  function renderPage(page){
@@ -278,12 +293,14 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
    button.append(thumbnail,el('span','photo-picker-index',String(index+1)));
    if(kind==='video')button.append(el('span','photo-picker-kind','视频'));
    button.onclick=()=>{
+    if(management?.select(index))return;
     closeDialog();
     onSelect(index,matches);
    };
    cards.append(button);
   }
   grid.replaceChildren(cards);
+  management?.refresh();
   grid.scrollTop=0;
   filters.page=page;
   range.value=page;
@@ -294,7 +311,7 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
  }
  function applyFilters(reopening=false){
   const terms=normalizePhotoSearch(filters.query).trim().split(/\s+/).filter(Boolean);
-  matches=media.filter(item=>(filters.kind==='all'||filters.kind===item.kind)&&terms.every(term=>item.searchText.includes(term)));
+  matches=media.filter(item=>(filters.kind==='all'||filters.kind===item.kind)&&(filters.source===undefined||filters.source==='all'||filters.source===item.photo.searchSource)&&terms.every(term=>item.searchText.includes(term)));
   for(const button of typeButtons)button.setAttribute('aria-pressed',String(button.dataset.kind===filters.kind));
   clear.hidden=!filters.query;
   $('photoPickerResults').textContent=`${matches.length} 项`;
@@ -314,20 +331,23 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
   const resume=current>=0?Math.floor(current/pageSize):filters.page;
   renderPage(reopening?Math.min(resume,Math.max(0,count-1)):0);
  }
- function updateSearch(){
-  if(filters.query===search.value)return;
-  filters.query=search.value;
-  applyFilters();
+ let searchTimer;
+ function updateSearch(immediate=false){
+  clearTimeout(searchTimer);
+  const update=()=>{if(search.isConnected&&filters.query!==search.value){filters.query=search.value;applyFilters();}};
+  if(immediate||media.length<1000)update();
+  else searchTimer=setTimeout(update,120);
  }
  search.oninput=event=>{if(!event.isComposing)updateSearch();};
- search.oncompositionend=updateSearch;
+ search.oncompositionend=()=>updateSearch();
  search.onkeydown=event=>{
   if(event.key==='Enter'&&!event.isComposing){
    event.preventDefault();
+   updateSearch(true);
    (grid.querySelector('button')||$('closeDialog')).focus();
   }
  };
- clear.onclick=()=>{search.value='';updateSearch();search.focus();};
+ clear.onclick=()=>{search.value='';updateSearch(true);search.focus();};
  for(const button of typeButtons)button.onclick=()=>{
   if(filters.kind===button.dataset.kind)return;
   filters.kind=button.dataset.kind;
@@ -348,17 +368,17 @@ collectionSearchButton.id='collectionSearch';
 collectionSearchButton.setAttribute('aria-haspopup','dialog');
 collectionSearchButton.insertAdjacentHTML('afterbegin',icon('grid'));
 $('yearsPanel').querySelector('.year-intro').append(collectionSearchButton);
-collectionSearchButton.onclick=()=>{
+const globalSearch=el('button','icon');
+globalSearch.id='globalSearch';globalSearch.type='button';
+globalSearch.setAttribute('aria-label','全局搜索照片和视频');
+globalSearch.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg>';
+$('backupBtn').before(globalSearch);
+function openCollectionSearch(trigger){
  if(!state||!$('dialogLayer').hidden)return;
- const photos=[...(state.dailyPhotos||[]),...(state.gallery||[])];
- for(const book of state.books){
-  if(book.demo)continue;
-  for(const photo of book.pages)photos.push({...photo,bookId:book.id});
- }
- photos.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
- const filters={query:'',kind:'all',page:0};
+ const photos=searchCollectionRecords();
+ const filters={query:'',kind:'all',page:0,source:'all',management:'all',trigger};
  function openSearch(activePhoto){
-  collectionSearchButton.focus({preventScroll:true});
+  trigger.focus({preventScroll:true});
   browsePhotoPicker('搜索相册',photos,filters,photos.indexOf(activePhoto),(index,matches)=>{
    showPhoto(matches.map(item=>item.photo),matches.findIndex(item=>item.index===index));
    resumeCollectionSearch=openSearch;
@@ -368,7 +388,9 @@ collectionSearchButton.onclick=()=>{
   if(!photos.length)$('photoPickerEmpty').textContent='添加照片或连接手机相册后即可搜索';
  }
  openSearch();
-};
+}
+collectionSearchButton.onclick=()=>openCollectionSearch(collectionSearchButton);
+globalSearch.onclick=()=>openCollectionSearch(globalSearch);
 window.closeCollectionSearch=()=>{
  resumeCollectionSearch=null;
  if(!$('dialogLayer').hidden&&$('photoPicker')?.dataset.collectionSearch)closeDialog();

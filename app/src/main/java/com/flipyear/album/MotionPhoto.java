@@ -2,6 +2,7 @@ package com.flipyear.album;
 
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -9,7 +10,7 @@ import javax.xml.parsers.SAXParserFactory;
 import org.xml.sax.*;
 import org.xml.sax.helpers.DefaultHandler;
 
-/** Bounded JPEG XMP reader. No filename guesses, network access or image rewriting. */
+/** Bounded JPEG XMP and Samsung SEF reader for explicitly declared motion clips. */
 final class MotionPhoto {
     static final String CAMERA = "http://ns.google.com/photos/1.0/camera/";
     static final String ITEM = "http://ns.google.com/photos/1.0/container/item/";
@@ -57,11 +58,53 @@ final class MotionPhoto {
             }
             at += count;
         }
-        if (metadata == null) return null;
-        Range range = metadata.range(length);
-        if (range == null || range.offset < at - base || range.length > MAX_VIDEO || range.length > length - range.offset) return null;
-        return validMp4(channel, base + range.offset, range.length) ? range : null;
+        Range range = metadata == null ? null : metadata.range(length);
+        if (validRange(channel, base, length, at - base, range)) return range;
+        range = samsungRange(channel, base, length);
+        return validRange(channel, base, length, at - base, range) ? range : null;
     }
+
+    private static boolean validRange(FileChannel channel, long base, long length, long min, Range range) throws IOException {
+        return range != null && range.offset >= min && range.length <= MAX_VIDEO &&
+            range.offset <= length && range.length <= length - range.offset && validMp4(channel, base + range.offset, range.length);
+    }
+
+    private static Range samsungRange(FileChannel channel, long base, long size) throws IOException {
+        if (size < 44) return null;
+        ByteBuffer footer = ByteBuffer.wrap(read(channel, base + size - 8, 8)).order(ByteOrder.LITTLE_ENDIAN);
+        long directoryLength = Integer.toUnsignedLong(footer.getInt());
+        if (footer.getInt() != 0x54464553 || directoryLength < 24 || directoryLength > 65_536 || directoryLength > size - 8) return null;
+        long offset = size - 8 - directoryLength;
+        ByteBuffer directory = ByteBuffer.wrap(read(channel, base + offset, (int)directoryLength)).order(ByteOrder.LITTLE_ENDIAN);
+        if (directory.getInt() != 0x48464553) return null;
+        directory.getInt();
+        long count = Integer.toUnsignedLong(directory.getInt());
+        if (count > directory.remaining() / 12) return null;
+        byte[] name = "MotionPhoto_Data".getBytes(StandardCharsets.US_ASCII);
+        Range clip = null;
+        for (int i = 0; i < count; i++) {
+            int tag = directory.getInt();
+            long distance = Integer.toUnsignedLong(directory.getInt());
+            long entryLength = Integer.toUnsignedLong(directory.getInt());
+            if ((tag >>> 16) != 0x0a30) continue;
+            if (clip != null || distance > offset || entryLength > distance || entryLength <= 8 + name.length) return null;
+            long entry = offset - distance;
+            ByteBuffer header = ByteBuffer.wrap(read(channel, base + entry, 8 + name.length)).order(ByteOrder.LITTLE_ENDIAN);
+            if (header.getInt() != tag || header.getInt() != name.length) return null;
+            byte[] label = new byte[name.length]; header.get(label);
+            if (!Arrays.equals(label, name)) return null;
+            long start = entry + 8 + name.length, length = entryLength - 8 - name.length;
+            if (length == 12) {
+                ByteBuffer pointer = ByteBuffer.wrap(read(channel, base + start, 12));
+                if (pointer.getInt() != 0x6d707632) return null;
+                long videoStart = Integer.toUnsignedLong(pointer.getInt()), videoSize = Integer.toUnsignedLong(pointer.getInt());
+                if (videoStart > offset || videoSize > offset - videoStart) return null;
+                clip = new Range(videoStart, videoSize);
+            } else clip = new Range(start, length);
+        }
+        return clip;
+    }
+
     private static Metadata parse(byte[] bytes) throws IOException {
         String xml = new String(bytes, StandardCharsets.UTF_8);
         if (xml.contains("<!DOCTYPE") || xml.contains("<!ENTITY") || xml.indexOf('\0') >= 0) throw new IOException("不接受外部实体元数据");

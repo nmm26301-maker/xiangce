@@ -84,11 +84,11 @@ closeDialog=function(){if(pendingAlbumRestore){ackAlbumResult(pendingAlbumRestor
 $('closeDialog').onclick=closeDialog;$('dialogLayer').onclick=e=>{if(e.target===$('dialogLayer'))closeDialog();};
 window.onAlbumMediaError=message=>{busy(false);showToast(message||'视频操作未完成',true);};
 window.onAlbumMediaProgress=(index,total)=>{if(!$('busy').hidden)$('busyText').textContent=`正在复制原文件 ${index} / ${total}，请保持应用开启…`;};
-window.onAlbumArchiveSaved=()=>{busy(false);showToast('媒体 ZIP 备份已保存');};
+window.onAlbumArchiveSaved=encrypted=>{busy(false);showToast(encrypted?'加密备份已保存':'媒体 ZIP 备份已保存');};
 window.onAlbumCleanup=count=>{busy(false);showToast(`已清理 ${count} 个未使用的媒体副本`);};
 $('restoreBtn').insertAdjacentHTML('afterend','<button class="secondary" id="restoreVideoArchive">从媒体 ZIP 恢复</button><button class="secondary" id="cleanupVideos">清理未使用的媒体副本</button><p class="notice">原图、实况和视频使用媒体 ZIP 保存原文件；旧版压缩照片仍可导出 JSON。卸载会删除应用内副本，请定期备份。视频每批最多 20 段、单段 250MB，单份 ZIP 解压总量最多 512MB。</p>');
 $('restoreVideoArchive').onclick=()=>{if(!globalThis.AlbumMedia?.restoreArchive){showToast('视频 ZIP 恢复在 Android APK 中使用。');return;}busy(true,'请选择 FlipYear 视频 ZIP 备份…');try{AlbumMedia.restoreArchive();}catch{onAlbumMediaError('无法打开 ZIP 选择器');}};
-$('cleanupVideos').onclick=()=>{if(!globalThis.AlbumMedia?.cleanup){showToast('视频副本清理在 Android APK 中使用。');return;}openDialog('清理未使用的媒体副本？','<p>只清理未被自建相册或每日照片引用的应用内副本。手机原文件和仍在使用的副本会保留。</p><div class="dialog-buttons"><button class="secondary" id="cancelCleanupVideos">取消</button><button class="primary" id="confirmCleanupVideos">清理副本</button></div>');$('cancelCleanupVideos').onclick=closeDialog;$('confirmCleanupVideos').onclick=async()=>{busy(true,'正在检查相册引用…');if(!await save()){busy(false);return;}const kept=[...new Set([...state.books.flatMap(b=>b.pages),...(state.dailyPhotos||[])].flatMap(pageMediaIds))];closeDialog();try{AlbumMedia.cleanup(JSON.stringify(kept));}catch{onAlbumMediaError('清理未完成');}};};
+$('cleanupVideos').onclick=()=>{if(!globalThis.AlbumMedia?.cleanup){showToast('视频副本清理在 Android APK 中使用。');return;}openDialog('清理未使用的媒体副本？','<p>只清理未被自建相册或每日照片引用的应用内副本。手机原文件和仍在使用的副本会保留。</p><div class="dialog-buttons"><button class="secondary" id="cancelCleanupVideos">取消</button><button class="primary" id="confirmCleanupVideos">清理副本</button></div>');$('cancelCleanupVideos').onclick=closeDialog;$('confirmCleanupVideos').onclick=async()=>{busy(true,'正在检查相册引用…');if(!await save()){busy(false);return;}const kept=[...new Set([...state.books.flatMap(b=>b.pages),...(state.dailyPhotos||[]),...(state.photoTrash||[]).map(item=>item.photo)].flatMap(pageMediaIds))];closeDialog();try{AlbumMedia.cleanup(JSON.stringify(kept));}catch{onAlbumMediaError('清理未完成');}};};
 const videoResultShelf=renderShelf;renderShelf=function(){videoResultShelf();onAlbumMediaResult();};
 if(state)onAlbumMediaResult();
 
@@ -105,3 +105,32 @@ $('addPhoto').onclick=()=>{
  const book=current();if(!book)return;busy(true,'选择原文件：每批最多 20 张，不缩放、不转码。');
  try{AlbumMedia.choosePhotos(book.id);}catch{onAlbumMediaError('原图选择器无法打开');}
 };
+
+if(globalThis.AlbumMedia?.saveEncryptedArchive&&globalThis.AlbumMedia?.restoreEncryptedArchive){
+ $('exportAll').insertAdjacentHTML('afterend','<button class="secondary" id="exportEncrypted">创建加密备份</button>');
+ $('restoreVideoArchive').insertAdjacentHTML('afterend','<button class="secondary" id="restoreEncrypted">恢复加密备份</button>');
+ $('exportEncrypted').onclick=()=>askArchivePassword(false);
+ $('restoreEncrypted').onclick=()=>askArchivePassword(true);
+}
+function askArchivePassword(restoring){
+ const confirmation=restoring?'':'<label class="field">再次输入密码<input id="archivePasswordAgain" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>';
+ const description=restoring?'输入创建备份时使用的密码，然后选择 .fya 文件。':'备份包含自建相册和每日照片中的原图与视频。系统相册原件请另外备份。密码遗失后无法恢复。';
+ openDialog(restoring?'恢复加密备份':'创建加密备份',`<p>${description}</p><form id="archivePasswordForm"><label class="field">备份密码<input id="archivePassword" type="password" required minlength="12" maxlength="128" autocomplete="${restoring?'current-password':'new-password'}"></label>${confirmation}<div class="dialog-buttons"><button type="button" class="secondary" id="cancelArchivePassword">取消</button><button type="submit" class="primary">选择文件位置</button></div></form>`);
+ $('cancelArchivePassword').onclick=closeDialog;
+ $('archivePasswordForm').onsubmit=event=>{
+  event.preventDefault();
+  const input=$('archivePassword'),confirmation=$('archivePasswordAgain'),password=input.value;
+  if(confirmation&&password!==confirmation.value){showToast('两次密码输入不一致',true);confirmation.focus();return;}
+  input.value='';if(confirmation)confirmation.value='';
+  closeDialog();
+  busy(true,restoring?'正在打开备份选择器…':'正在准备加密备份…');
+  try{
+   if(restoring)AlbumMedia.restoreEncryptedArchive(password);
+   else{
+    const books=journalBackupBooks(state.books).filter(book=>!book.demo);
+    if(!books.some(book=>book.pages.length))throw Error('请先添加要备份的照片或视频。');
+    AlbumMedia.saveEncryptedArchive(JSON.stringify({format:'flipyear',version:3,exportedAt:new Date().toISOString(),books}),password);
+   }
+  }catch(error){onAlbumMediaError(error.message||'加密备份未能打开');}
+ };
+}

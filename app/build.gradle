@@ -1,8 +1,10 @@
 plugins { id 'com.android.application' }
+def apkManifest = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+    .parse(file('src/main/AndroidManifest.xml')).documentElement
 android {
     namespace 'com.flipyear.album'
     compileSdk 35
-    defaultConfig { applicationId 'com.flipyear.album'; minSdk 26; targetSdk 34; versionCode 23; versionName '2.14.0' }
+    defaultConfig { applicationId 'com.flipyear.album'; minSdk 26; targetSdk 34; versionCode apkManifest.getAttribute('android:versionCode').toInteger(); versionName apkManifest.getAttribute('android:versionName') }
     signingConfigs {
         debug { storeFile rootProject.file('signing/flipyear-debug.jks'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' }
     }

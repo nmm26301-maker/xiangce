@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private MediaLibrary mediaLibrary;
     private CustomMedia customMedia;
     private OriginalMedia originalMedia;
+    private AlbumPdf albumPdf;
     private String previousAccess = "";
     private boolean launchingVideo;
     private boolean readerFullscreen;
@@ -49,6 +50,7 @@ public final class MainActivity extends Activity {
         new Thread(() -> {
             for (String name : new String[]{"models-Real-ESRGANv3-general-v1", "ai-model-general-v1", "ai-work"})
                 removeRetiredData(new java.io.File(getFilesDir(), name));
+            PreviewCache.forRoot(getCacheDir()).maintain();
         }, "retired-feature-cleanup").start();
         pendingWidgetId = savedInstanceState == null ? getIntent().getIntExtra(MemoryWidget.OPEN_ID, 0) : savedInstanceState.getInt("pendingWidgetId", 0);
         getWindow().setStatusBarColor(0xff101011);
@@ -76,6 +78,8 @@ public final class MainActivity extends Activity {
         customMedia.restoreTarget(savedInstanceState);
         originalMedia = new OriginalMedia(this, code -> runOnUiThread(() -> { if (web != null) web.evaluateJavascript(code, null); }));
         originalMedia.restoreState(savedInstanceState); web.addJavascriptInterface(originalMedia, "PhotoMedia");
+        albumPdf = new AlbumPdf(this, code -> runOnUiThread(() -> { if (web != null) web.evaluateJavascript(code, null); }));
+        web.addJavascriptInterface(albumPdf, "PhotoBook");
         web.addJavascriptInterface(new BackupBridge(), "Android");
         web.addJavascriptInterface(customMedia, "AlbumMedia");
         web.setWebViewClient(new WebViewClient() {
@@ -151,6 +155,31 @@ public final class MainActivity extends Activity {
     }
 
     private final class BackupBridge {
+        @JavascriptInterface public String installedVersion() {
+            try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+            catch (android.content.pm.PackageManager.NameNotFoundException ignored) { return ""; }
+        }
+
+        @JavascriptInterface public void openUpdatePage() {
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/nmm26301-maker/xiangce/releases/latest"))); }
+                catch (android.content.ActivityNotFoundException error) {
+                    android.widget.Toast.makeText(MainActivity.this, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface public void clearPreviewCache() {
+            new Thread(() -> {
+                long[] result = PreviewCache.forRoot(getCacheDir()).clear();
+                runOnUiThread(() -> {
+                    if (web == null) return;
+                    web.clearCache(true);
+                    web.evaluateJavascript("window.onPreviewCacheCleared?.(" + result[0] + "," + result[1] + ")", null);
+                });
+            }, "flipyear-clear-previews").start();
+        }
+
         @JavascriptInterface public void setReaderFullscreen(boolean enabled) {
             runOnUiThread(() -> { readerFullscreen = enabled; applyReaderFullscreen(); });
         }
@@ -295,6 +324,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (albumPdf != null && albumPdf.handleResult(requestCode, resultCode, data)) return;
         if (originalMedia != null && originalMedia.handleResult(requestCode, resultCode, data)) return;
         if (customMedia != null && customMedia.handleResult(requestCode, resultCode, data)) return;
         if (requestCode == PICK_PHOTOS && picker != null) {
@@ -355,8 +385,8 @@ public final class MainActivity extends Activity {
         if (!previousAccess.isEmpty() && !previousAccess.equals(currentAccess) && web != null) {
             web.evaluateJavascript("window.onGalleryPermissionChanged && window.onGalleryPermissionChanged()", null);
         } else if (web != null) {
-            // The selected set can change while both permission enums remain 'partial'.
-            web.evaluateJavascript("window.onNativeGalleryChanged && window.onNativeGalleryChanged()", null);
+            // Only partially granted libraries require a foreground recheck.
+            if (currentAccess.contains("partial")) web.evaluateJavascript("window.onNativeGalleryChanged?.(true)", null);
         }
         previousAccess = currentAccess;
         observeLibrary();

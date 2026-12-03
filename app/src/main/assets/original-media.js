@@ -71,3 +71,19 @@ $('deviceReport').onclick=()=>{
   Android.saveBackup('FlipYear-device-check.json',JSON.stringify(report,null,2));
  }catch{showToast('设备记录导出失败',true);}
 };
+
+$('engineInfo').insertAdjacentHTML('beforebegin','<button class="secondary" id="clearPreviewCache" hidden>清理图片缓存</button>');
+$('clearPreviewCache').hidden=!globalThis.Android?.clearPreviewCache;
+$('clearPreviewCache').onclick=()=>{
+ openDialog('清理图片缓存？','<p>缩略图和预览图会在下次查看时重新生成。照片、视频和相册记录都会保留。</p><div class="dialog-buttons"><button class="secondary" id="cancelPreviewCleanup">取消</button><button class="primary" id="confirmPreviewCleanup">清理缓存</button></div>');
+ $('cancelPreviewCleanup').onclick=closeDialog;
+ $('confirmPreviewCleanup').onclick=()=>{
+  closeDialog();busy(true,'正在清理预览缓存…');
+  try{Android.clearPreviewCache();}catch{window.onPreviewCacheCleared(0,1);}
+ };
+};
+window.onPreviewCacheCleared=(bytes,failed)=>{
+ busy(false);
+ const size=bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.ceil(bytes/1024)+' KB';
+ showToast(failed?`已释放 ${size}，部分缓存暂未清理。`:`图片缓存已清理，释放 ${size}。`,failed>0);
+};

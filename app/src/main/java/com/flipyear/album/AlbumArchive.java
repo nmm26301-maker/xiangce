@@ -64,32 +64,37 @@ final class AlbumArchive {
         if (!staging.isDirectory() || staging.list() == null || staging.list().length != 0) throw new IOException("恢复暂存目录必须为空");
         Map<String, File> files = new LinkedHashMap<>();
         boolean success = false;
-        try (ZipInputStream zip = new ZipInputStream(input)) {
-            ZipEntry first = zip.getNextEntry();
-            if (first == null || !"manifest.json".equals(first.getName()) || first.isDirectory()) throw new IOException("不是 FlipYear ZIP 备份");
-            ByteArrayOutputStream json = new ByteArrayOutputStream(); copy(zip, json, MAX_MANIFEST); zip.closeEntry();
-            byte[] manifest = json.toByteArray();
-            Set<String> expected = validator.validate(manifest);
-            if (expected == null || expected.size() > MAX_FILES) throw new IOException("媒体数量超限");
-            for (String id : expected) if (!validId(id)) throw new IOException("媒体编号无效");
-            long total = manifest.length; ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                String name = entry.getName();
-                if (!name.startsWith("media/") || !name.endsWith(".bin") || entry.isDirectory()) throw new IOException("备份包含未知文件");
-                String id = name.substring(6, name.length() - 4);
-                if (!validId(id) || !expected.contains(id) || files.containsKey(id)) throw new IOException("备份媒体原文件不匹配或重复");
-                File target = new File(staging, id + ".bin");
-                if (!target.getCanonicalPath().startsWith(staging.getCanonicalPath() + File.separator) || !target.createNewFile()) throw new IOException("恢复路径无效");
-                files.put(id, target);
-                try (FileOutputStream out = new FileOutputStream(target)) {
-                    long size = copy(zip, out, Math.min(MAX_VIDEO, MAX_TOTAL - total));
-                    if (size == 0) throw new IOException("备份媒体原文件为空");
-                    total += size; out.getFD().sync();
+        try {
+            Restored restored;
+            try (ZipInputStream zip = new ZipInputStream(input)) {
+                ZipEntry first = zip.getNextEntry();
+                if (first == null || !"manifest.json".equals(first.getName()) || first.isDirectory()) throw new IOException("不是 FlipYear ZIP 备份");
+                ByteArrayOutputStream json = new ByteArrayOutputStream(); copy(zip, json, MAX_MANIFEST); zip.closeEntry();
+                byte[] manifest = json.toByteArray();
+                Set<String> expected = validator.validate(manifest);
+                if (expected == null || expected.size() > MAX_FILES) throw new IOException("媒体数量超限");
+                for (String id : expected) if (!validId(id)) throw new IOException("媒体编号无效");
+                long total = manifest.length; ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    String name = entry.getName();
+                    if (!name.startsWith("media/") || !name.endsWith(".bin") || entry.isDirectory()) throw new IOException("备份包含未知文件");
+                    String id = name.substring(6, name.length() - 4);
+                    if (!validId(id) || !expected.contains(id) || files.containsKey(id)) throw new IOException("备份媒体原文件不匹配或重复");
+                    File target = new File(staging, id + ".bin");
+                    if (!target.getCanonicalPath().startsWith(staging.getCanonicalPath() + File.separator) || !target.createNewFile()) throw new IOException("恢复路径无效");
+                    files.put(id, target);
+                    try (FileOutputStream out = new FileOutputStream(target)) {
+                        long size = copy(zip, out, Math.min(MAX_VIDEO, MAX_TOTAL - total));
+                        if (size == 0) throw new IOException("备份媒体原文件为空");
+                        total += size; out.getFD().sync();
+                    }
+                    zip.closeEntry();
                 }
-                zip.closeEntry();
+                if (!files.keySet().equals(expected)) throw new IOException("备份缺少视频文件");
+                restored = new Restored(manifest, files);
             }
-            if (!files.keySet().equals(expected)) throw new IOException("备份缺少视频文件");
-            success = true; return new Restored(manifest, files);
+            success = true;
+            return restored;
         } finally {
             if (!success) for (File file : files.values()) file.delete();
         }

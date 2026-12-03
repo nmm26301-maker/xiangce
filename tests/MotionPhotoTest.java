@@ -1,6 +1,8 @@
 package com.flipyear.album;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.*;
 import java.util.*;
 
@@ -36,6 +38,19 @@ public final class MotionPhotoTest {
         byte[] embedded=new byte[original.length+17];System.arraycopy(original,0,embedded,17,original.length);File asset=file(embedded);
         try(FileInputStream in=new FileInputStream(asset)){check(MotionPhoto.find(in.getChannel(),17,original.length).offset==range.offset,"Nonzero content-provider asset offset");}
     }
+    private static byte[] samsung(boolean pointer) throws Exception {
+        byte[] name = "MotionPhoto_Data".getBytes(StandardCharsets.US_ASCII);
+        byte[] jpeg = jpeg(null, new byte[0]);
+        int type = 0x0a300000, entrySize = 8 + name.length + (pointer ? 12 : video.length);
+        ByteBuffer buffer = ByteBuffer.allocate(jpeg.length + (pointer ? video.length : 0) + entrySize + 32).order(ByteOrder.LITTLE_ENDIAN);
+        buffer.put(jpeg);
+        if (pointer) buffer.put(video);
+        buffer.putInt(type).putInt(name.length).put(name);
+        if (pointer) buffer.order(ByteOrder.BIG_ENDIAN).putInt(0x6d707632).putInt(jpeg.length).putInt(video.length).order(ByteOrder.LITTLE_ENDIAN);
+        else buffer.put(video);
+        buffer.putInt(0x48464553).putInt(101).putInt(1).putInt(type).putInt(entrySize).putInt(entrySize).putInt(24).putInt(0x54464553);
+        return buffer.array();
+    }
     public static void main(String[] args)throws Exception{
         root=Files.createTempDirectory("flipyear-photo-test").toFile();video=Files.readAllBytes(Paths.get("tests/fixtures/motion-video.mp4"));
         try{
@@ -46,6 +61,17 @@ public final class MotionPhotoTest {
             roundtrip(xml("", "<c:MicroVideo>1</c:MicroVideo><c:MicroVideoOffset>"+video.length+"</c:MicroVideoOffset>"),video,0);
             byte[] extra=Arrays.copyOf(video,video.length+7);Arrays.fill(extra,video.length,extra.length,(byte)3);
             roundtrip(xml("c:MotionPhoto='1'",items+"<k:Item i:Semantic='Other' i:Mime='application/octet-stream' i:Length='3' i:Padding='4'/>"),extra,7);
+            for (boolean pointer : new boolean[]{false, true}) {
+                byte[] samsung = samsung(pointer);
+                File samsungFile = file(samsung);
+                MotionPhoto.Range clip = MotionPhoto.find(samsungFile);
+                check(clip != null && clip.length == video.length, "Valid Samsung SEF entry");
+                ByteArrayOutputStream copy = new ByteArrayOutputStream();
+                try (FileInputStream input = new FileInputStream(samsungFile)) { MotionPhoto.extract(input.getChannel(), 0, clip, copy); }
+                check(Arrays.equals(video, copy.toByteArray()), "Samsung extraction preserves the exact MP4");
+                samsung[samsung.length - 1] = 0;
+                reject(samsung, "Samsung footer damaged");
+            }
             reject(jpeg(null,video),"Filename or appended MP4 alone is not evidence");
             reject(jpeg(xml("c:MicroVideo='0' c:MicroVideoOffset='"+video.length+"'",""),video),"Disabled metadata");
             reject(jpeg(xml("c:MicroVideo='1' c:MicroVideoOffset='999999999999999999'",""),video),"Oversized offset");

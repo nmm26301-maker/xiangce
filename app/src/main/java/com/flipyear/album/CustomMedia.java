@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Private video copies and self-contained album archives, transported through SAF. */
 public final class CustomMedia {
-    private static final int PICK = 211, EXPORT = 212, RESTORE = 213, PHOTOS = 214, PAIR = 216;
+    private static final int PICK = 211, EXPORT = 212, RESTORE = 213, PHOTOS = 214, PAIR = 216, EXPORT_ENCRYPTED = 217, RESTORE_ENCRYPTED = 218;
     private final Activity activity;
     private final MediaLibrary.Callback sink;
     // One application-wide queue also protects copies during Activity recreation.
@@ -29,6 +29,7 @@ public final class CustomMedia {
     private static final AtomicBoolean busy = new AtomicBoolean();
     private String target, pairPage;
     private int pickerCode;
+    private char[] archivePassword;
     private volatile String pendingToken;
 
     CustomMedia(Activity owner, MediaLibrary.Callback callback) {
@@ -67,7 +68,7 @@ public final class CustomMedia {
         activity.runOnUiThread(() -> {
             pickerCode = code;
             try { activity.startActivityForResult(intent, code); }
-            catch (Exception e) { pickerCode = 0; if (code == EXPORT) exportDraft().delete(); error("系统文件选择器不可用"); }
+            catch (Exception e) { pickerCode = 0; if (code == EXPORT || code == EXPORT_ENCRYPTED) exportDraft().delete(); clearArchivePassword(); error("系统文件选择器不可用"); }
         });
     }
 
@@ -78,10 +79,18 @@ public final class CustomMedia {
         launch(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK);
     }
 
-    @JavascriptInterface public void saveArchive(String json) {
-        if (!claim()) { sink.script("window.onAlbumMediaError && window.onAlbumMediaError('请先完成当前视频操作')"); return; }
+    @JavascriptInterface public void saveArchive(String json) { prepareArchive(json, null); }
+    @JavascriptInterface public void saveEncryptedArchive(String json, String password) { prepareArchive(json, password == null ? "" : password); }
+
+    private void prepareArchive(String json, String password) {
+        if (!claim()) { sink.script("window.onAlbumMediaError && window.onAlbumMediaError('请先完成当前媒体操作')"); return; }
+        final boolean encrypted = password != null;
         worker.execute(() -> {
             try {
+                if (encrypted) {
+                    archivePassword = password.toCharArray();
+                    EncryptedArchive.requirePassword(archivePassword);
+                }
                 if (json == null || json.getBytes(StandardCharsets.UTF_8).length > AlbumArchive.MAX_MANIFEST) throw new IOException("相册说明超过 32MB，请逐本导出");
                 referenced(new JSONObject(json));
                 File temp = File.createTempFile("album-export-", ".tmp", activity.getFilesDir());
@@ -89,10 +98,18 @@ public final class CustomMedia {
                     try (FileOutputStream out = new FileOutputStream(temp)) { out.write(json.getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
                     if (!temp.renameTo(exportDraft())) throw new IOException("无法保留备份会话");
                 } finally { temp.delete(); }
-                launch(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                    .putExtra(Intent.EXTRA_TITLE, "FlipYear-" + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()) + ".zip"), EXPORT);
-            } catch (Exception e) { exportDraft().delete(); error("备份无法准备：" + e.getMessage()); }
+                String extension = encrypted ? ".fya" : ".zip";
+                launch(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(encrypted ? "application/octet-stream" : "application/zip")
+                    .putExtra(Intent.EXTRA_TITLE, "FlipYear-" + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()) + extension),
+                    encrypted ? EXPORT_ENCRYPTED : EXPORT);
+            } catch (Exception e) { exportDraft().delete(); clearArchivePassword(); error("备份无法准备：" + e.getMessage()); }
         });
+    }
+
+    private void clearArchivePassword() {
+        if (archivePassword != null) Arrays.fill(archivePassword, '\0');
+        archivePassword = null;
     }
 
     @JavascriptInterface public void choosePhotos(String bookId) {
@@ -155,10 +172,20 @@ public final class CustomMedia {
         }
     }
 
-    @JavascriptInterface public void restoreArchive() {
-        if (!claim()) { sink.script("window.onAlbumMediaError && window.onAlbumMediaError('请先完成当前视频操作')"); return; }
-        launch(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"}), RESTORE);
+    @JavascriptInterface public void restoreArchive() { chooseArchive(null); }
+    @JavascriptInterface public void restoreEncryptedArchive(String password) { chooseArchive(password == null ? "" : password); }
+
+    private void chooseArchive(String password) {
+        if (!claim()) { sink.script("window.onAlbumMediaError && window.onAlbumMediaError('请先完成当前媒体操作')"); return; }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        if (password == null) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+            launch(intent, RESTORE);
+        } else {
+            archivePassword = password.toCharArray();
+            try { EncryptedArchive.requirePassword(archivePassword); launch(intent, RESTORE_ENCRYPTED); }
+            catch (IOException e) { clearArchivePassword(); error(e.getMessage()); }
+        }
     }
 
     @JavascriptInterface public String resultUrl() {
@@ -201,10 +228,12 @@ public final class CustomMedia {
     }
 
     boolean handleResult(int code, int result, Intent data) {
-        if (code != PICK && code != EXPORT && code != RESTORE && code != PHOTOS && code != PAIR) return false;
+        boolean exporting = code == EXPORT || code == EXPORT_ENCRYPTED;
+        boolean encrypted = code == EXPORT_ENCRYPTED || code == RESTORE_ENCRYPTED;
+        if (!exporting && code != RESTORE && code != RESTORE_ENCRYPTED && code != PICK && code != PHOTOS && code != PAIR) return false;
         pickerCode = 0;
         busy.set(true);
-        if (result != Activity.RESULT_OK || data == null) { if (code == EXPORT) exportDraft().delete(); error("操作已取消，现有相册保留"); return true; }
+        if (result != Activity.RESULT_OK || data == null) { if (exporting) exportDraft().delete(); clearArchivePassword(); error("操作已取消，现有相册保留"); return true; }
         if (code == PICK || code == PHOTOS || code == PAIR) {
             List<Uri> sources = new ArrayList<>();
             if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) sources.add(data.getClipData().getItemAt(i).getUri());
@@ -212,11 +241,11 @@ public final class CustomMedia {
             final String book = target, paired = code == PAIR ? pairPage : null;
             if (code == PHOTOS) worker.execute(() -> importPhotos(book, sources));
             else worker.execute(() -> importVideos(book, sources, paired));
-        } else if (data.getData() == null) { if (code == EXPORT) exportDraft().delete(); error("没有选择文件"); }
-        else if (code == EXPORT) {
+        } else if (data.getData() == null) { if (exporting) exportDraft().delete(); clearArchivePassword(); error("没有选择文件"); }
+        else if (exporting) {
             final Uri destination = data.getData();
-            worker.execute(() -> export(destination));
-        } else { final Uri source = data.getData(); worker.execute(() -> restore(source)); }
+            worker.execute(() -> export(destination, encrypted));
+        } else { final Uri source = data.getData(); worker.execute(() -> restore(source, encrypted)); }
         return true;
     }
 
@@ -303,8 +332,10 @@ public final class CustomMedia {
         return ids;
     }
 
-    private void export(Uri destination) {
+    private void export(Uri destination, boolean encrypted) {
+        String failure = null;
         try {
+            if (encrypted) EncryptedArchive.requirePassword(archivePassword);
             ByteArrayOutputStream manifest = new ByteArrayOutputStream();
             try (InputStream in = new FileInputStream(exportDraft())) { AlbumArchive.copy(in, manifest, AlbumArchive.MAX_MANIFEST); }
             String json = new String(manifest.toByteArray(), StandardCharsets.UTF_8);
@@ -312,20 +343,25 @@ public final class CustomMedia {
             verifyOriginals(new JSONObject(json), files);
             try (OutputStream out = activity.getContentResolver().openOutputStream(destination, "wt")) {
                 if (out == null) throw new IOException("无法打开保存位置");
-                AlbumArchive.write(out, json.getBytes(StandardCharsets.UTF_8), files);
+                AlbumArchive.write(encrypted ? EncryptedArchive.encrypt(out, archivePassword) : out, json.getBytes(StandardCharsets.UTF_8), files);
             }
-            busy.set(false); sink.script("window.onAlbumArchiveSaved && window.onAlbumArchiveSaved()");
-        } catch (Exception e) { error("媒体备份未保存：" + e.getMessage()); }
-        finally { exportDraft().delete(); }
+        } catch (Exception e) { failure = "媒体备份未保存：" + e.getMessage(); }
+        finally { exportDraft().delete(); clearArchivePassword(); }
+        if (failure == null) {
+            busy.set(false);
+            sink.script("window.onAlbumArchiveSaved && window.onAlbumArchiveSaved(" + encrypted + ")");
+        } else error(failure);
     }
 
-    private void restore(Uri source) {
+    private void restore(Uri source, boolean encrypted) {
         File staging = new File(activity.getFilesDir(), "album-restore-" + UUID.randomUUID()); List<File> committed = new ArrayList<>();
         try {
+            if (encrypted) EncryptedArchive.requirePassword(archivePassword);
             if (!staging.mkdir()) throw new IOException("无法创建恢复暂存目录");
             AlbumArchive.Restored restored;
             try (InputStream in = activity.getContentResolver().openInputStream(source)) {
-                restored = AlbumArchive.read(in, staging, bytes -> {
+                if (in == null) throw new IOException("无法读取备份文件");
+                restored = AlbumArchive.read(encrypted ? EncryptedArchive.decrypt(in, archivePassword) : in, staging, bytes -> {
                     try { return referenced(new JSONObject(new String(bytes, StandardCharsets.UTF_8))); }
                     catch (Exception e) { throw new IOException("备份说明无效", e); }
                 });
@@ -348,7 +384,7 @@ public final class CustomMedia {
             }
             emit(new JSONObject().put("type", "restore").put("backup", backup), committed);
         } catch (Exception e) { for (File f : committed) f.delete(); error("恢复未完成，现有相册保留：" + e.getMessage()); }
-        finally { File[] leftovers = staging.listFiles(); if (leftovers != null) for (File f : leftovers) f.delete(); staging.delete(); }
+        finally { clearArchivePassword(); File[] leftovers = staging.listFiles(); if (leftovers != null) for (File f : leftovers) f.delete(); staging.delete(); }
     }
 
     static String posterUrl(String id) { return "https://flipyear.local/custom-media/" + id + "/poster"; }
@@ -366,24 +402,22 @@ public final class CustomMedia {
             android.app.ActivityManager memory = (android.app.ActivityManager) activity.getSystemService(android.content.Context.ACTIVITY_SERVICE);
             int fullEdge = memory != null && memory.isLowRamDevice() ? 2048 : 3072;
             int edge = "thumb".equals(uri.getQueryParameter("size")) ? 320 : photo ? ("full".equals(uri.getQueryParameter("size")) ? fullEdge : 1600) : 640;
-            File previews = new File(activity.getCacheDir(), "album-previews");
-            if (!previews.isDirectory() && !previews.mkdirs()) throw new IOException("无法创建预览缓存");
-            File cached = new File(previews, id + "-" + edge + ".jpg"); boolean generated = !cached.isFile();
-            if (!cached.isFile()) {
+            InputStream stream = PreviewCache.forRoot(activity.getCacheDir()).open(true, id + "-" + edge + ".jpg", output -> {
                 Bitmap image;
                 if (photo) image = PhotoDecoder.decode(activity.getContentResolver(), Uri.fromFile(source), edge);
                 else if (Build.VERSION.SDK_INT >= 27) {
-                    MediaMetadataRetriever r = new MediaMetadataRetriever();
-                    try { r.setDataSource(source.getAbsolutePath()); image = r.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge); } finally { r.release(); }
+                    MediaMetadataRetriever reader = new MediaMetadataRetriever();
+                    try {
+                        reader.setDataSource(source.getAbsolutePath());
+                        image = reader.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge);
+                    } finally { reader.release(); }
                 } else image = ThumbnailUtils.createVideoThumbnail(source.getAbsolutePath(), android.provider.MediaStore.Video.Thumbnails.MINI_KIND);
                 if (image == null) throw new IOException("视频封面不可用");
-                File temp = File.createTempFile("album-poster-", ".jpg", previews);
-                try { try (OutputStream out = new FileOutputStream(temp)) { if (!image.compress(Bitmap.CompressFormat.JPEG, 85, out)) throw new IOException("封面生成失败"); } if (!temp.renameTo(cached) && !cached.isFile()) throw new IOException("封面保存失败"); }
-                finally { image.recycle(); temp.delete(); }
-            }
-            FileInputStream stream = new FileInputStream(cached);
-            if (generated || "full".equals(uri.getQueryParameter("size"))) MediaLibrary.trimPreviewCache(previews, cached);
-            return new WebResourceResponse("image/jpeg", null, stream);
+                try {
+                    if (!image.compress(Bitmap.CompressFormat.JPEG, 85, output)) throw new IOException("封面生成失败");
+                } finally { image.recycle(); }
+            });
+            return MediaLibrary.uncached("image/jpeg", null, stream);
         } catch (Exception e) { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", Collections.emptyMap(), new ByteArrayInputStream(new byte[0])); }
     }
     void close() { /* In-flight SAF work belongs to the application-wide queue. */ }

@@ -14,10 +14,6 @@ import android.webkit.WebResourceResponse;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -30,6 +26,7 @@ final class MediaLibrary {
     private final Activity activity;
     private final Callback callback;
     private final AtomicBoolean scanning = new AtomicBoolean(false);
+    private final AtomicBoolean rescanRequested = new AtomicBoolean();
     private static final String PARTIAL = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
 
     MediaLibrary(Activity owner, Callback sink) { activity = owner; callback = sink; }
@@ -64,7 +61,7 @@ final class MediaLibrary {
     }
 
     void scan() {
-        if (!scanning.compareAndSet(false, true)) return;
+        if (!scanning.compareAndSet(false, true)) { rescanRequested.set(true); return; }
         new Thread(() -> {
             callback.script("window.beginGalleryImport && window.beginGalleryImport()");
             String error = null;
@@ -79,6 +76,7 @@ final class MediaLibrary {
                 (error == null ? "null" : JSONObject.quote(error)) + "," + accessDetails().toString() + ")";
             callback.script(code);
             scanning.set(false);
+            if (rescanRequested.getAndSet(false)) scan();
         }, "flipyear-media-index").start();
     }
 
@@ -148,44 +146,35 @@ final class MediaLibrary {
             int edge = "thumb".equals(size) ? 320 : video ? 640 : full ? detailEdge : 1600;
             String version = request.getQueryParameter("v");
             if (version == null || !version.matches("[0-9]{1,20}")) version = "0";
-            File folder = new File(activity.getCacheDir(), "photo-previews");
-            if (!folder.exists() && !folder.mkdirs()) throw new java.io.IOException("无法创建预览缓存");
-            File target = new File(folder, (video ? "video-" : "") + id + "-" + version + "-" + edge + ".jpg");
-            if (!target.exists()) generatePreview(source, target, edge, video, id);
-            FileInputStream stream = new FileInputStream(target);
-            if (full) trimPreviewCache(folder, target);
-            return new WebResourceResponse("image/jpeg", null, stream);
-        } catch (Exception e) {
+            String name = (video ? "video-" : "") + id + "-" + version + "-" + edge + ".jpg";
+            InputStream stream = PreviewCache.forRoot(activity.getCacheDir()).open(false, name, output -> {
+                Bitmap image = preview(source, edge, video, id);
+                try {
+                    if (!image.compress(Bitmap.CompressFormat.JPEG, 85, output)) throw new java.io.IOException("无法生成预览");
+                } finally { image.recycle(); }
+            });
+            return uncached("image/jpeg", null, stream);
+        } catch (Exception | OutOfMemoryError e) {
             // Let the viewer fall back to its standard-size preview if detail decoding fails.
             if ("full".equals(request.getQueryParameter("size")))
-                return new WebResourceResponse("image/jpeg", null, new ByteArrayInputStream(new byte[0]));
+                return uncached("image/jpeg", null, new ByteArrayInputStream(new byte[0]));
             return missingImage();
         }
     }
 
-    // The full-resolution tier uses cached bounded JPEG previews rather than raw photos.
-    // Trim only when the viewer requests detail to avoid O(n) scans for calendar thumbnails.
-    static synchronized void trimPreviewCache(File folder, File active) {
-        File[] photos = folder.listFiles((dir, name) -> name.endsWith(".jpg"));
-        if (photos == null) return;
-        long bytes = 0; for (File file : photos) bytes += file.length();
-        active.setLastModified(System.currentTimeMillis());
-        java.util.Arrays.sort(photos, (left, right) -> Long.compare(left.lastModified(), right.lastModified()));
-        final long budget = 160L * 1024L * 1024L;
-        for (File file : photos) {
-            if (bytes <= budget) break;
-            if (file.equals(active)) continue;
-            long length = file.length(); if (file.delete()) bytes -= length;
-        }
+    static WebResourceResponse uncached(String mime, String encoding, InputStream stream) {
+        return new WebResourceResponse(mime, encoding, 200, "OK",
+            java.util.Collections.singletonMap("Cache-Control", "no-store"), stream);
     }
 
-    private void generatePreview(Uri source, File target, int edge, boolean video, long id) throws Exception {
-        Bitmap image = video ? videoPoster(source, id, edge) : PhotoDecoder.decode(activity.getContentResolver(), source, edge);
-        File temporary = File.createTempFile("preview-", ".jpg", target.getParentFile());
-        try {
-            try (FileOutputStream out = new FileOutputStream(temporary)) { if (!image.compress(Bitmap.CompressFormat.JPEG,85,out)) throw new java.io.IOException("无法生成预览"); }
-            if (!temporary.renameTo(target) && !target.exists()) throw new java.io.IOException("无法保存预览");
-        } finally { temporary.delete(); image.recycle(); }
+    private Bitmap preview(Uri source, int edge, boolean video, long id) throws Exception {
+        if (edge == 320 && Build.VERSION.SDK_INT >= 29) {
+            try {
+                Bitmap thumbnail = activity.getContentResolver().loadThumbnail(source, new android.util.Size(edge, edge), null);
+                if (thumbnail != null) return thumbnail;
+            } catch (java.io.IOException | UnsupportedOperationException ignored) { }
+        }
+        return video ? videoPoster(source, id, edge) : PhotoDecoder.decode(activity.getContentResolver(), source, edge);
     }
 
     private Bitmap videoPoster(Uri source, long id, int edge) throws Exception {
@@ -206,6 +195,6 @@ final class MediaLibrary {
 
     private WebResourceResponse missingImage() {
         String svg = "<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><rect width='240' height='240' fill='#d9d1c2'/><text x='120' y='125' text-anchor='middle' fill='#736b5c' font-size='14'>Photo unavailable</text></svg>";
-        return new WebResourceResponse("image/svg+xml", "UTF-8", new ByteArrayInputStream(svg.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return uncached("image/svg+xml", "UTF-8", new ByteArrayInputStream(svg.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 }
