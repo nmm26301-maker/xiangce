@@ -46,7 +46,7 @@ jobs:
       - name: Install browser dependencies
         run: |
           npm install --no-save playwright@1.56.1 sharp@0.34.5
-          npx playwright install --with-deps chromium
+          npx playwright install --only-shell chromium
       - name: Browser tests for albums and yearbooks
         run: |
           timeout 90s node tests/functional.cjs
