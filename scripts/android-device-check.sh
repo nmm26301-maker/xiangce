@@ -16,7 +16,9 @@ adb_device shell getprop ro.kernel.qemu > "$report_dir/emulator.txt"
 adb_device shell dumpsys webviewupdate > "$report_dir/webview.txt"
 if [[ "${1:-}" == --install ]]; then
     version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("app/src/main/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
-    adb_device install -r "releases/FlipYear-v${version}.apk"
+    apk="FlipYear-v${version}.apk"
+    if [[ ! -f "$apk" ]]; then apk="releases/$apk"; fi
+    adb_device install -r "$apk"
 fi
 adb_device shell am start -W -n com.flipyear.album/.MainActivity > "$report_dir/launch.txt"
 adb_device shell dumpsys meminfo com.flipyear.album > "$report_dir/memory.txt"
