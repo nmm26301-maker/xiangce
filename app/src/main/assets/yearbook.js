@@ -168,41 +168,73 @@ function closeYearbook(){
  destroyYearEngine();yearPhotosByDate.clear();yearMonthTotals.fill(0);$('yearReader').hidden=true;$('app').inert=false;document.querySelector('.bottom-nav').inert=false;document.body.classList.remove('lock');renderYearShelf();$('openAnnual').focus();
 }
 function showMonthPhotos(){if(!yearEngine)return;const months=yearEngine.getVisiblePages().filter(i=>i>=1&&i<=12);const photos=yearPhotos.filter(p=>months.includes(Number(p.date.slice(5,7))));openPhotoList(photos,months.map(m=>m+'月').join(' · ')+'的影像');}
-let resumePhotoList=null;
-function openPhotoList(photos,title){
- openDialog(title,'<div id="dayPhotoList" class="day-photo-list"></div>');
- const opener=returnFocus===$('yearPageLabel')?returnFocus:($('yearToolsToggle')||returnFocus);
- returnFocus=opener;
- const list=$('dayPhotoList');
- if(!photos.length){
-  list.append(el('p','muted','这个月还没有照片。添加照片并填写拍摄日期后，会自动出现在日历中。'));
-  return;
+const CALENDAR_PHOTO_PAGE_SIZE=36;
+let resumePhotoList=null,listedPhotos=null;
+function openPhotoList(photos,title,options={}){
+ const opener=options.opener||($('yearReader').hidden?document.activeElement:document.activeElement===$('yearPageLabel')?$('yearPageLabel'):$('yearToolsToggle'));
+ let contents,pageShown,scrollTop,showPage;
+ function open(active=-1){
+  if(contents){
+   openDialog(title,'');
+   $('dialogBody').append(contents);
+   if(opener)returnFocus=opener;
+   listedPhotos=photos;
+   const list=$('dayPhotoList'),page=Math.floor(active/CALENDAR_PHOTO_PAGE_SIZE);
+   if(page!==pageShown)showPage(page);
+   else list.scrollTop=scrollTop;
+   const row=list.children[active%CALENDAR_PHOTO_PAGE_SIZE];
+   row.focus({preventScroll:true});row.scrollIntoView({block:'nearest'});
+   return;
+  }
+  openDialog(title,`<div id="calendarPhotoListBody"><div class="photo-picker-pages" id="calendarPhotoPages" hidden>
+   <button type="button" class="icon" id="calendarPhotosPrev" aria-label="上一页影像">${icon('left')}</button>
+   <select id="calendarPhotosPage" aria-label="选择影像页"></select>
+   <button type="button" class="icon" id="calendarPhotosNext" aria-label="下一页影像">${icon('right')}</button>
+  </div><div id="dayPhotoList" class="day-photo-list"></div></div>`);
+  contents=$('calendarPhotoListBody');
+  if(opener)returnFocus=opener;
+  listedPhotos=photos;
+  const list=$('dayPhotoList');
+  if(!photos.length){list.append(el('p','muted','这个月还没有照片。添加照片并填写拍摄日期后，会自动出现在日历中。'));return;}
+  const count=Math.ceil(photos.length/CALENDAR_PHOTO_PAGE_SIZE),range=$('calendarPhotosPage');
+  const prev=$('calendarPhotosPrev'),next=$('calendarPhotosNext');
+  $('calendarPhotoPages').hidden=count<2;
+  const pages=document.createDocumentFragment();
+  for(let page=0;page<count;page++){
+   const start=page*CALENDAR_PHOTO_PAGE_SIZE;
+   const choice=el('option',null,`${start+1} 至 ${Math.min(start+CALENDAR_PHOTO_PAGE_SIZE,photos.length)}`);
+   choice.value=page;pages.append(choice);
+  }
+  range.append(pages);
+  function render(page){
+   const start=page*CALENDAR_PHOTO_PAGE_SIZE,end=Math.min(start+CALENDAR_PHOTO_PAGE_SIZE,photos.length);
+   const rows=document.createDocumentFragment();
+   for(let index=start;index<end;index++){
+    const photo=photos[index],button=el('button'),image=el('img');
+    button.type='button';button.dataset.listIndex=index;
+    image.alt='';image.loading='lazy';image.decoding='async';image.src=mediaThumbnail(photo);
+    const label=el('span',null,photo.caption||photo.filename||'这一天的照片');
+    label.append(el('small',null,dateText(photo.date)+(isVideo(photo)?' · 视频 '+durationText(photo.durationMs):'')));
+    button.append(image,label);
+    button.onclick=()=>{
+     scrollTop=list.scrollTop;
+     closeDialog();showPhoto(photos,index);
+     resumePhotoList=()=>open(photoAt);
+    };
+    rows.append(button);
+   }
+   list.replaceChildren(rows);list.scrollTop=0;range.value=page;pageShown=page;
+   const focused=document.activeElement;
+   prev.disabled=page===0;next.disabled=page===count-1;
+   if((focused===prev||focused===next)&&focused.disabled)range.focus();
+  }
+  range.onchange=()=>render(Number(range.value));
+  prev.onclick=()=>render(Number(range.value)-1);
+  next.onclick=()=>render(Number(range.value)+1);
+  showPage=render;
+  render(0);
  }
- const rows=document.createDocumentFragment();
- photos.forEach((photo,index)=>{
-  const button=el('button'),image=el('img');
-  button.type='button';
-  image.alt='';image.loading='lazy';image.decoding='async';image.src=mediaThumbnail(photo);
-  const label=el('span',null,photo.caption||photo.filename||'这一天的照片');
-  label.append(el('small',null,dateText(photo.date)+(isVideo(photo)?' · 视频 '+durationText(photo.durationMs):'')));
-  button.append(image,label);
-  button.onclick=()=>{
-   const scrollTop=list.scrollTop;
-   closeDialog();
-   showPhoto(photos,index);
-   resumePhotoList=()=>{
-    openDialog(title,'');
-    $('dialogBody').append(list);
-    returnFocus=opener;
-    list.scrollTop=scrollTop;
-    const row=list.children[photoAt];
-    row.focus({preventScroll:true});
-    row.scrollIntoView({block:'nearest',inline:'nearest'});
-   };
-  };
-  rows.append(button);
- });
- list.append(rows);
+ open();
 }
 function showPhoto(photos,index){if(!photos?.length)return;resumePhotoList=null;photoSet=photos;photoAt=index;$('photoViewer').hidden=false;document.body.classList.add('lock');$('yearReader').inert=true;$('app').inert=true;document.querySelector('.bottom-nav').inert=true;updatePhotoViewer();$('closePhotoViewer').focus();}
 function updatePhotoViewer(){
@@ -239,7 +271,8 @@ function closePhotoViewer(){
  lock();
  const resume=resumePhotoList;
  resumePhotoList=null;
- if($('yearReader').hidden||!$('dialogLayer').hidden)return;
+ if(!$('dialogLayer').hidden)return;
+ if($('yearReader').hidden){resume?.();return;}
  const month=previewedYearMonth();
  if(yearWidthChangedInPreview||yearViewportChanged())mountYearEngine(month?month-1:null);
  else if(yearEngine&&month&&!yearEngine.getVisiblePages().includes(month)){
@@ -268,7 +301,29 @@ function chooseYearCover(){
  }
  addChoices();
 }
-function renderToday(){const existing=$('todayCard');if(existing)existing.remove();const now=new Date(),md=`${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;const all=recordCatalog().photos.filter(p=>p.date.slice(5)===md&&Number(p.date.slice(0,4))<now.getFullYear()),card=el('section','today-card');card.id='todayCard';card.append(el('h2',null,'那年今日'),el('p','muted',all.length?`${now.getMonth()+1} 月 ${now.getDate()} 日 · ${all.length} 个旧时光的瞬间`:'往年的今天暂无照片。记录会在同一个日子，与你重逢。'));const row=el('div','today-photos');for(let i=0;i<all.length;i++){const p=all[i],btn=el('button'),im=el('img');im.src=mediaThumbnail(p);im.alt=p.caption||p.date;btn.append(im,el('small',null,p.date.slice(0,4)+' 年'));if(isVideo(p))btn.append(el('span','video-badge','▶ '+durationText(p.durationMs)));btn.onclick=()=>showPhoto(all,i);row.append(btn);}card.append(row);$('timeline').before(card);}
+function renderToday(){
+ $('todayCard')?.remove();
+ const now=new Date(),md=`${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+ const all=recordCatalog().photos.filter(p=>p.date.slice(5)===md&&Number(p.date.slice(0,4))<now.getFullYear());
+ const card=el('section','today-card'),row=el('div','today-photos');
+ card.id='todayCard';
+ card.append(el('h2',null,'那年今日'),el('p','muted',all.length?`${now.getMonth()+1} 月 ${now.getDate()} 日 · ${all.length} 个旧时光的瞬间`:'往年的今天暂无照片。记录会在同一个日子，与你重逢。'));
+ const visible=all.slice(0,24);
+ for(const [index,photo] of visible.entries()){
+  const button=el('button'),image=el('img');button.type='button';
+  image.src=mediaThumbnail(photo);image.alt=photo.caption||photo.date;image.loading='lazy';image.decoding='async';
+  button.append(image,el('small',null,photo.date.slice(0,4)+' 年'));
+  if(isVideo(photo))button.append(el('span','video-badge','▶ '+durationText(photo.durationMs)));
+  button.onclick=()=>showPhoto(all,index);row.append(button);
+ }
+ card.append(row);
+ if(all.length>visible.length){
+  const more=el('button','secondary','查看全部 '+all.length+' 项');more.id='todayMore';more.type='button';
+  more.onclick=()=>openPhotoList(all,'那年今日',{opener:more});
+  card.append(more);
+ }
+ $('timeline').before(card);
+}
 function requestGallery(){
  if(galleryInteractive)return;
  if(!globalThis.Android?.scanGallery){showToast('系统相册读取在 APK 中使用；网页版可点「记录今天」，或翻开年鉴点日期添加照片。');return;}
@@ -303,8 +358,10 @@ function closeRemovedMedia(previous,next){
  const ids=new Set(next.map(p=>p.id));
  if(previous.some(p=>!ids.has(p.id))){
   window.closeCollectionSearch?.();
-  if(!$('photoViewer').hidden&&photoSet.some(p=>/^device-/.test(p.id)&&!ids.has(p.id)))closePhotoViewer();
-  if(!$('yearReader').hidden&&yearPhotos.some(p=>/^device-/.test(p.id)&&!ids.has(p.id)))closeYearbook();
+  const removed=p=>/^device-/.test(p.id)&&!ids.has(p.id);
+  if(!$('dialogLayer').hidden&&listedPhotos?.some(removed))closeDialog();
+  if(!$('photoViewer').hidden&&photoSet.some(removed)){resumePhotoList=null;closePhotoViewer();}
+  if(!$('yearReader').hidden&&yearPhotos.some(removed))closeYearbook();
  }
 }
 window.finishGalleryImport=async(access,error,details,token=galleryGeneration)=>{
@@ -320,6 +377,7 @@ window.finishGalleryImport=async(access,error,details,token=galleryGeneration)=>
   state.gallery=next;state.galleryAccess=access;
   closeRemovedMedia(previous,next);
   renderYearShelf();
+  if(tab==='memories')renderToday();
   if(!await save(true)||token!==galleryGeneration)return;
  }else if(interactive)renderYearShelf();
  if(error)showToast(error,true);
@@ -334,6 +392,7 @@ window.onGalleryPermissionChanged=(token=galleryGeneration+1,rescan=true)=>{
  if(previous.length||state.galleryAccess!==access){
   state.gallery=[];state.galleryAccess=access;
   closeRemovedMedia(previous,state.gallery);save(true);renderYearShelf();
+  if(tab==='memories')renderToday();
  }
  if(access!=='denied'){if(rescan)globalThis.Android?.refreshGallery?.();}
  else if(galleryInteractive){galleryInteractive=false;busy(false);}

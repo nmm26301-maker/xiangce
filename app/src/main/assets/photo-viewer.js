@@ -208,6 +208,7 @@ const openPhotoPickerButton=$('openPhotoPicker');
 const closeBeforePicker=closeDialog;
 closeDialog=function(){
  const picker=$('photoPicker');
+ listedPhotos=null;
  closeBeforePicker();
  picker?.remove();
 };
@@ -384,7 +385,7 @@ $('backupBtn').before(globalSearch);
 function openCollectionSearch(trigger,previous={}){
  if(!state||!$('dialogLayer').hidden)return;
  const photos=searchCollectionRecords();
- const filters={query:previous.query||'',kind:previous.kind||'all',page:previous.page||0,source:previous.source||'all',management:'all',trigger};
+ const filters={query:previous.query||'',kind:previous.kind||'all',page:previous.page||0,source:previous.source||'all',management:'all',trigger,selection:previous.selection};
  function openSearch(activePhoto){
   trigger.focus({preventScroll:true});
   browsePhotoPicker('搜索相册',photos,filters,photos.indexOf(activePhoto),(index,matches)=>{

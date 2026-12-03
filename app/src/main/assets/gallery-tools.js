@@ -143,7 +143,7 @@ function openManagedPhotos(mode,trigger,previous={}){
  const photos=trash?trashEntries().map(item=>({...item.photo,trashKey:item.key})):
   searchCollectionRecords().filter(isFavorite);
  const title=trash?'回收站':'收藏';
- const filters={query:previous.query||'',kind:previous.kind||'all',page:previous.page||0,management:mode,trigger};
+ const filters={query:previous.query||'',kind:previous.kind||'all',page:previous.page||0,management:mode,trigger,selection:previous.selection};
  browsePhotoPicker(title,photos,filters,-1,(index,matches)=>{
   showPhoto(matches.map(item=>item.photo),matches.findIndex(item=>item.index===index));
   resumeCollectionSearch=()=>openManagedPhotos(mode,trigger,filters);
@@ -151,6 +151,15 @@ function openManagedPhotos(mode,trigger,previous={}){
  $('photoPicker').dataset.collectionSearch='true';
  if(!photos.length)$('photoPickerEmpty').textContent=trash?'回收站为空':'还没有收藏的照片或视频';
 }
+let cancelRecycleConfirmation=null;
+const closeBeforeRecycle=closeDialog;
+closeDialog=function(){
+ const cancel=cancelRecycleConfirmation;
+ cancelRecycleConfirmation=null;
+ closeBeforeRecycle();
+ cancel?.();
+};
+$('closeDialog').onclick=closeDialog;
 function installCollectionActions(filters,photos,picker){
  if(!filters.management)return null;
  const scope=filters.management,trash=scope==='trash';
@@ -163,14 +172,18 @@ function installCollectionActions(filters,photos,picker){
   second=el('button','secondary',trash?'移出回收站':'移到回收站');
  toolbar.append(toggle,status,actions);actions.append(sheet,clear,first,second);
  picker.querySelector('.photo-picker-tools').after(toolbar);
+ const selectionKey=photo=>JSON.stringify([photo.trashKey||'',photo.bookId||'',photo.searchSource||'',photo.id]);
+ const savedSelection=filters.selection;
+ filters.selection=undefined;
  const selected=new Set();
+ if(savedSelection)for(const [index,photo] of photos.entries())if(savedSelection.has(selectionKey(photo)))selected.add(index);
  const pdf=!trash&&globalThis.PhotoBook?.save?el('button','secondary','导出 PDF'):null;
  if(pdf){actions.append(pdf);pdf.onclick=()=>exportPhotoBook('我的照片书',items());}
  toggle.hidden=!photos.length;
- let enabled=false,saving=false,visible=[];
+ let enabled=selected.size>0,saving=false,visible=[];
  function refresh(indices=visible){
   visible=indices;
-  const list=items();
+  const list=items(),recyclable=trash?list.length:list.filter(canRecycle).length;
   status.textContent=enabled?`已选 ${selected.size} 项`:'';
   toggle.textContent=enabled?'退出选择':'批量选择';
   actions.hidden=!enabled;
@@ -179,17 +192,18 @@ function installCollectionActions(filters,photos,picker){
   clear.disabled=saving||!selected.size;
   if(pdf)pdf.disabled=saving||!list.some(photo=>!isVideo(photo));
   first.disabled=saving||!list.length;
-  second.disabled=saving||!list.length||(!trash&&list.some(photo=>!canRecycle(photo)));
-  second.title=!trash&&list.some(photo=>!canRecycle(photo))?'仅可回收自建相册和每日照片中的项目':'';
+  second.disabled=saving||!recyclable;
+  second.title=!trash&&list.length&&recyclable!==list.length?'回收对象为自建相册和每日照片中的项目':'';
   for(const card of picker.querySelectorAll('.photo-picker-card')){
    if(enabled)card.setAttribute('aria-pressed',String(selected.has(Number(card.dataset.photoIndex))));
    else card.removeAttribute('aria-pressed');
   }
  }
  function items(){return [...selected].map(index=>photos[index]);}
- function reopen(){
-  if(scope==='all')openCollectionSearch(filters.trigger,filters);
-  else openManagedPhotos(scope,filters.trigger,filters);
+ function reopen(selection){
+  const previous={...filters,selection};
+  if(scope==='all')openCollectionSearch(filters.trigger,previous);
+  else openManagedPhotos(scope,filters.trigger,previous);
  }
  const stillOpen=()=>!$('dialogLayer').hidden&&$('photoPicker')===picker;
  first.onclick=async()=>{
@@ -208,13 +222,17 @@ function installCollectionActions(filters,photos,picker){
   }finally{saving=false;if(stillOpen())refresh();}
  };
  second.onclick=()=>{
-  const list=items();
-  const message=trash?'所选记录会从回收站移除。可在设置中释放应用内未使用的媒体副本。':'所选项目会移到 FlipYear 回收站，可以恢复。手机系统相册中的原件会保留。';
+  const selectedPhotos=items(),list=trash?selectedPhotos:selectedPhotos.filter(canRecycle);
+  if(!list.length)return;
+  const selection=new Set(selectedPhotos.map(selectionKey));
+  const message=trash?'所选记录会从回收站移除。可在设置中释放应用内未使用的媒体副本。':`将 ${list.length} 项应用内记录移到回收站。手机系统相册中的原件会保留。`;
   closeDialog();
   openDialog(trash?'移出回收站？':'移到回收站？',`<p>${message}</p><div class="dialog-buttons"><button class="secondary" id="cancelPhotoRecycle">取消</button><button class="primary" id="confirmPhotoRecycle">确认处理 ${list.length} 项</button></div>`);
   const confirm=$('confirmPhotoRecycle'),cancel=$('cancelPhotoRecycle');
-  cancel.onclick=()=>{closeDialog();reopen();};
+  cancelRecycleConfirmation=()=>{if($('confirmPhotoRecycle')===confirm)reopen(selection);};
+  cancel.onclick=closeDialog;
   confirm.onclick=async()=>{
+   cancelRecycleConfirmation=null;
    confirm.disabled=cancel.disabled=true;
    const count=await (trash?removeFromTrash(list):movePhotosToTrash(list));
    if(!$('dialogLayer').hidden&&$('confirmPhotoRecycle')===confirm){closeDialog();reopen();}
