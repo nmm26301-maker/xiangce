@@ -18,22 +18,17 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android SDK components
-        run: |
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
-          test -x "$manager"
-          yes | "$manager" --licenses >/dev/null || true
-          "$manager" "platforms;android-35" "build-tools;35.0.0"
       - name: Generate web edition
-        run: python3 scripts/build-web.py
+        run: |
+          python3 scripts/build-web.py
+          git diff --exit-code -- FlipYear.html
       - name: JavaScript syntax
         run: |
           node --check app/src/main/assets/yearbook.js
@@ -48,23 +43,47 @@ jobs:
       - name: Java policy regression tests
         run: |
           bash tests/native-policy.sh
-      - name: Browser regression tests
+      - name: Install browser dependencies
         run: |
           npm install --no-save playwright@1.56.1 sharp@0.34.5
           npx playwright install --with-deps chromium
-          node tests/functional.cjs
-          node tests/yearbook.cjs
-          node tests/daily-journal.cjs
-          node tests/photo-viewer.cjs
-          node tests/widgets.cjs
-          node tests/videos.cjs
-          node tests/custom-videos.cjs
-          node tests/original-media.cjs
-          node tests/webgl-yearbook.cjs
-          node tests/photo-detail.cjs
-          node tests/photo-frame.cjs
-          node tests/reader-fullscreen.cjs
-          node tests/gallery-management.cjs
+      - name: Browser tests for albums and yearbooks
+        run: |
+          timeout 90s node tests/functional.cjs
+          timeout 90s node tests/yearbook.cjs
+          timeout 90s node tests/daily-journal.cjs
+          timeout 90s node tests/photo-viewer.cjs
+      - name: Browser tests for gallery data and media
+        run: |
+          timeout 90s node tests/widgets.cjs
+          timeout 90s node tests/videos.cjs
+          timeout 90s node tests/custom-videos.cjs
+          timeout 90s node tests/original-media.cjs
+          timeout 90s node tests/gallery-management.cjs
+      - name: Browser tests for rendering and gestures
+        run: |
+          timeout 90s node tests/webgl-yearbook.cjs
+          timeout 90s node tests/photo-detail.cjs
+          timeout 90s node tests/photo-frame.cjs
+          timeout 90s node tests/reader-fullscreen.cjs
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          test -x "$manager"
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" "platforms;android-35" "build-tools;35.0.0"
       - name: Resolve APK version
         run: |
           version=$(python3 -c "import xml.etree.ElementTree as e; print(e.parse('app/src/main/AndroidManifest.xml').getroot().attrib['{http://schemas.android.com/apk/res/android}versionName'])")
@@ -88,7 +107,7 @@ jobs:
 
   draft-release:
     if: github.ref_type == 'tag'
-    needs: verify
+    needs: [verify, package]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
