@@ -260,8 +260,10 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void refreshGallery() {
             runOnUiThread(() -> {
-                if ("denied".equals(mediaLibrary.access())) { if (web != null) web.evaluateJavascript("window.onGalleryPermissionChanged && window.onGalleryPermissionChanged()", null); }
-                else mediaLibrary.scan();
+                if ("denied".equals(mediaLibrary.access())) {
+                    long invalidated = mediaLibrary.cancelScan();
+                    if (web != null) web.evaluateJavascript("window.onGalleryPermissionChanged?.(" + invalidated + ")", null);
+                } else mediaLibrary.scan();
             });
         }
 
@@ -383,10 +385,11 @@ public final class MainActivity extends Activity {
         if (web != null) web.evaluateJavascript("window.onAlbumMediaResult && window.onAlbumMediaResult()", null);
         String currentAccess = mediaLibrary.accessFingerprint();
         if (!previousAccess.isEmpty() && !previousAccess.equals(currentAccess) && web != null) {
-            web.evaluateJavascript("window.onGalleryPermissionChanged && window.onGalleryPermissionChanged()", null);
-        } else if (web != null) {
-            // Only partially granted libraries require a foreground recheck.
-            if (currentAccess.contains("partial")) web.evaluateJavascript("window.onNativeGalleryChanged?.(true)", null);
+            long invalidated = mediaLibrary.cancelScan();
+            web.evaluateJavascript("window.onGalleryPermissionChanged?.(" + invalidated + ")", null);
+        } else if (web != null && currentAccess.contains("partial")) {
+            long invalidated = mediaLibrary.cancelScan();
+            web.evaluateJavascript("window.onNativeGalleryChanged?.(true," + invalidated + ")", null);
         }
         previousAccess = currentAccess;
         observeLibrary();
@@ -420,6 +423,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         if (picker != null) { picker.onReceiveValue(null); picker = null; }
         mediaHandler.removeCallbacks(notifyMedia);
+        if (mediaLibrary != null) mediaLibrary.cancelScan();
         if (mediaObserver != null) { getContentResolver().unregisterContentObserver(mediaObserver); mediaObserver = null; }
         if (customMedia != null) customMedia.close();
         if (web != null) { web.removeJavascriptInterface("Android"); web.removeJavascriptInterface("AlbumMedia"); web.destroy(); web = null; }

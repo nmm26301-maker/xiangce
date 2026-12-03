@@ -2,7 +2,7 @@
 'use strict';
 const MONTH_NAMES=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
 const MONTH_COLORS=['#8f614d','#986578','#6a8869','#6a8694','#887a4b','#438e80','#865b8c','#bc7958','#958247','#b06154','#81678f','#4d7f87'];
-let selectedYear=null,yearEngine=null,yearPhotos=[],yearList=[],galleryPending=null,galleryRunning=false,photoSet=[],photoAt=0,yearGeneration=0;
+let selectedYear=null,yearEngine=null,yearPhotos=[],yearList=[],galleryPending=null,galleryGeneration=0,galleryInteractive=false,photoSet=[],photoAt=0,yearGeneration=0;
 let autoTurnTimer=null,autoTurnEnabled=false,autoTurnDirection='next';
 const yearTouchPointers=new Set();
 let yearPhotosByDate=new Map(),yearMonthTotals=Array(12).fill(0);
@@ -89,7 +89,7 @@ renderShelf=function(){shelfV1();if(state)initYearbook();};
 const prefsV1=applyPrefs;
 applyPrefs=function(){prefsV1();applyYearPrefs();};
 switchTab=function(next){tab=next;for(const t of ['years','albums','memories','settings']){$(t+'Panel').hidden=t!==next;const btn=document.querySelector(`[data-tab="${t}"]`);if(btn){btn.classList.toggle('active',t===next);if(t===next)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');}}if(next==='years')renderYearShelf();if(next==='memories'){renderTimeline();renderToday();}window.scrollTo(0,0);};
-function renderYearShelf(){if(!state||!$('yearWheel'))return;const catalog=recordCatalog();shelfYearIndex=new Map();for(const photo of catalog.photos){const year=Number(photo.date.slice(0,4));if(!shelfYearIndex.has(year))shelfYearIndex.set(year,[]);shelfYearIndex.get(year).push(photo);}yearList=[...shelfYearIndex.keys()].sort((a,b)=>b-a);if(!yearList.includes(selectedYear))selectedYear=yearList[0]||new Date().getFullYear();const wheel=$('yearWheel');wheel.replaceChildren();for(const year of yearList){const btn=el('button','year-option'+(year===selectedYear?' active':''),String(year));btn.dataset.year=year;btn.setAttribute('aria-pressed',String(year===selectedYear));btn.setAttribute('aria-label',`选择 ${year} 年`);btn.onclick=()=>selectYear(year,true);wheel.append(btn);}updateYearCover(catalog);const total=(state.gallery||[]).length,undated=state.books.filter(b=>!b.demo).reduce((n,b)=>n+b.pages.filter(p=>!validPhotoDate(p.date)).length,0);$('galleryStatus').textContent=galleryRunning?'正在连接系统相册…':catalog.sample?'当前展示示例年鉴。连接系统相册，或给自建相册的照片填写拍摄日期后，自动生成你的年度照片书。':`已按拍摄日期生成 ${yearList.length} 本年鉴 · ${total?mediaSummary(state.gallery):'来自自建相册'}${state.galleryAccess==='partial'?' · 当前仅能读取你授权的部分照片与视频':''}${undated?` · ${undated} 张照片待填写日期`:''}`;$('galleryConnect').innerHTML=icon(total?'clock':'image')+(total?'重新扫描系统相册':'连接系统相册');requestAnimationFrame(()=>centerSelectedYear(false));}
+function renderYearShelf(){if(!state||!$('yearWheel'))return;const catalog=recordCatalog();shelfYearIndex=new Map();for(const photo of catalog.photos){const year=Number(photo.date.slice(0,4));if(!shelfYearIndex.has(year))shelfYearIndex.set(year,[]);shelfYearIndex.get(year).push(photo);}yearList=[...shelfYearIndex.keys()].sort((a,b)=>b-a);if(!yearList.includes(selectedYear))selectedYear=yearList[0]||new Date().getFullYear();const wheel=$('yearWheel');wheel.replaceChildren();for(const year of yearList){const btn=el('button','year-option'+(year===selectedYear?' active':''),String(year));btn.dataset.year=year;btn.setAttribute('aria-pressed',String(year===selectedYear));btn.setAttribute('aria-label',`选择 ${year} 年`);btn.onclick=()=>selectYear(year,true);wheel.append(btn);}updateYearCover(catalog);const total=(state.gallery||[]).length,undated=state.books.filter(b=>!b.demo).reduce((n,b)=>n+b.pages.filter(p=>!validPhotoDate(p.date)).length,0);$('galleryStatus').textContent=galleryInteractive?'正在连接系统相册…':catalog.sample?'当前展示示例年鉴。连接系统相册，或给自建相册的照片填写拍摄日期后，自动生成你的年度照片书。':`已按拍摄日期生成 ${yearList.length} 本年鉴 · ${total?mediaSummary(state.gallery):'来自自建相册'}${state.galleryAccess==='partial'?' · 当前仅能读取你授权的部分照片与视频':''}${undated?` · ${undated} 张照片待填写日期`:''}`;$('galleryConnect').innerHTML=icon(total?'clock':'image')+(total?'重新扫描系统相册':'连接系统相册');requestAnimationFrame(()=>centerSelectedYear(false));}
 function centerSelectedYear(smooth){const node=$('yearWheel').querySelector('.active');if(node)$('yearWheel').scrollTo({top:node.offsetTop-$('yearWheel').offsetTop-($('yearWheel').clientHeight-node.clientHeight)/2,behavior:smooth&&!reduced()?'smooth':'instant'});}
 let shelfYearIndex=new Map();
 function selectYear(year,center=false){selectedYear=year;for(const btn of $('yearWheel').children){const chosen=Number(btn.dataset.year)===year;btn.classList.toggle('active',chosen);btn.setAttribute('aria-pressed',String(chosen));}updateYearCover();if(center)centerSelectedYear(true);}
@@ -269,17 +269,35 @@ function chooseYearCover(){
  addChoices();
 }
 function renderToday(){const existing=$('todayCard');if(existing)existing.remove();const now=new Date(),md=`${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;const all=recordCatalog().photos.filter(p=>p.date.slice(5)===md&&Number(p.date.slice(0,4))<now.getFullYear()),card=el('section','today-card');card.id='todayCard';card.append(el('h2',null,'那年今日'),el('p','muted',all.length?`${now.getMonth()+1} 月 ${now.getDate()} 日 · ${all.length} 个旧时光的瞬间`:'往年的今天暂无照片。记录会在同一个日子，与你重逢。'));const row=el('div','today-photos');for(let i=0;i<all.length;i++){const p=all[i],btn=el('button'),im=el('img');im.src=mediaThumbnail(p);im.alt=p.caption||p.date;btn.append(im,el('small',null,p.date.slice(0,4)+' 年'));if(isVideo(p))btn.append(el('span','video-badge','▶ '+durationText(p.durationMs)));btn.onclick=()=>showPhoto(all,i);row.append(btn);}card.append(row);$('timeline').before(card);}
-function requestGallery(){if(galleryRunning)return;if(!globalThis.Android?.scanGallery){showToast('系统相册读取在 APK 中使用；网页版可点「记录今天」，或翻开年鉴点日期添加照片。');return;}openDialog('连接手机系统相册',`<p>授权后，按照片与视频的拍摄日期自动生成年鉴。原始媒体保留在手机相册中，应用只保存索引，不上传。</p><p class="notice">可选择部分照片与视频，也可只授权其中一类；拒绝授权仍可手动制作照片相册。源照片被删除或权限被收回后，对应照片会不可用。</p><div class="dialog-buttons"><button class="secondary" id="cancelGallery">暂不连接</button><button class="primary" id="startGallery">选择授权范围</button></div>`);$('cancelGallery').onclick=closeDialog;$('startGallery').onclick=()=>{closeDialog();galleryRunning=true;busy(true,'正在读取系统相册…');Android.scanGallery();};}
-window.beginGalleryImport=()=>{galleryPending=[];if(!galleryRunning)galleryRunning=true;};
-window.receiveGalleryBatch=batch=>{
- if(!Array.isArray(galleryPending)||!Array.isArray(batch))return;
- galleryPending.push(...batch);
- if(!$('busy').hidden)$('busyText').textContent=`已读取 ${galleryPending.length} 个影像信息…`;
+function requestGallery(){
+ if(galleryInteractive)return;
+ if(!globalThis.Android?.scanGallery){showToast('系统相册读取在 APK 中使用；网页版可点「记录今天」，或翻开年鉴点日期添加照片。');return;}
+ openDialog('连接手机系统相册',`<p>授权后，按照片与视频的拍摄日期自动生成年鉴。原始媒体保留在手机相册中，应用只保存索引，不上传。</p><p class="notice">可选择部分照片与视频，也可只授权其中一类；拒绝授权仍可手动制作照片相册。源照片被删除或权限被收回后，对应照片会不可用。</p><div class="dialog-buttons"><button class="secondary" id="cancelGallery">暂不连接</button><button class="primary" id="startGallery">选择授权范围</button></div>`);
+ $('cancelGallery').onclick=closeDialog;
+ $('startGallery').onclick=()=>{closeDialog();galleryInteractive=true;busy(true,'正在读取系统相册…');Android.scanGallery();};
+}
+window.beginGalleryImport=(token=galleryGeneration)=>{
+ if(token<galleryGeneration)return;
+ galleryGeneration=token;galleryPending=[];
+};
+window.receiveGalleryBatch=(batch,token=galleryGeneration)=>{
+ if(token!==galleryGeneration||!Array.isArray(galleryPending)||!Array.isArray(batch))return;
+ for(const photo of batch)galleryPending.push(photo);
+ if(galleryInteractive)$('busyText').textContent=`已读取 ${galleryPending.length} 个影像信息…`;
 };
 function permittedGallery(records,access,details){
  if(access==='denied'||(!details&&access==='partial'))return [];
  if(!details)return records;
  return records.filter(p=>(isVideo(p)?details.videos:details.images)==='full');
+}
+function sameGallery(previous,next){
+ if(previous===next)return true;
+ if(previous.length!==next.length)return false;
+ return previous.every((old,index)=>{
+  const photo=next[index];
+  return old.id===photo.id&&old.src===photo.src&&old.date===photo.date&&old.filename===photo.filename&&
+   old.bucket===photo.bucket&&old.durationMs===photo.durationMs&&old.dateSource===photo.dateSource&&old.kind===photo.kind;
+ });
 }
 function closeRemovedMedia(previous,next){
  const ids=new Set(next.map(p=>p.id));
@@ -289,30 +307,36 @@ function closeRemovedMedia(previous,next){
   if(!$('yearReader').hidden&&yearPhotos.some(p=>/^device-/.test(p.id)&&!ids.has(p.id)))closeYearbook();
  }
 }
-window.finishGalleryImport=async(access,error,details)=>{
- const previous=state.gallery,oldAccess=state.galleryAccess,interactive=!$('busy').hidden&&galleryRunning;
- if(error){
-  state.gallery=permittedGallery(previous,access,details);
- }else if(Array.isArray(galleryPending)){
-  state.gallery=access==='denied'?[]:galleryPending.filter(p=>!details||(isVideo(p)?details.videos:details.images)!=='denied');
- }
- galleryPending=null;
- if(state.gallery!==previous||access!==oldAccess){
-  closeRemovedMedia(previous,state.gallery);
-  state.galleryAccess=access;
-  if(!await save(true)&&!error&&access==='full')state.gallery=previous;
- }
- galleryRunning=false;
+window.finishGalleryImport=async(access,error,details,token=galleryGeneration)=>{
+ if(token<galleryGeneration)return;
+ if(token>galleryGeneration){galleryGeneration=token;galleryPending=null;}
+ if(!state){galleryPending=null;return;}
+ const previous=state.gallery,interactive=galleryInteractive;
+ const next=error?permittedGallery(previous,access,details):
+  access==='denied'?[]:galleryPending?.filter(p=>!details||(isVideo(p)?details.videos:details.images)!=='denied')??previous;
+ galleryPending=null;galleryInteractive=false;
  if(interactive)busy(false);
- renderYearShelf();
+ if(!sameGallery(previous,next)||access!==state.galleryAccess){
+  state.gallery=next;state.galleryAccess=access;
+  closeRemovedMedia(previous,next);
+  renderYearShelf();
+  if(!await save(true)||token!==galleryGeneration)return;
+ }else if(interactive)renderYearShelf();
  if(error)showToast(error,true);
  else if(interactive)showToast('已连接 '+mediaSummary(state.gallery)+(access==='partial'?'（仅已授权范围）':''));
 };
-window.onGalleryPermissionChanged=()=>{
- if(!state||(!state.gallery.length&&!state.galleryAccess))return;
- const previous=state.gallery;state.gallery=[];state.galleryAccess='denied';
- closeRemovedMedia(previous,state.gallery);save(true);renderYearShelf();
- if(!galleryRunning&&globalThis.Android?.galleryAccess?.()!=='denied')globalThis.Android?.refreshGallery?.();
+window.onGalleryPermissionChanged=(token=galleryGeneration+1,rescan=true)=>{
+ if(token<galleryGeneration)return;
+ galleryGeneration=token;galleryPending=null;
+ if(!state||(!state.gallery.length&&!state.galleryAccess&&!galleryInteractive))return;
+ const access=globalThis.Android?.galleryAccess?.()||'denied';
+ const previous=state.gallery;
+ if(previous.length||state.galleryAccess!==access){
+  state.gallery=[];state.galleryAccess=access;
+  closeRemovedMedia(previous,state.gallery);save(true);renderYearShelf();
+ }
+ if(access!=='denied'){if(rescan)globalThis.Android?.refreshGallery?.();}
+ else if(galleryInteractive){galleryInteractive=false;busy(false);}
 };
 const oldGoBack=goBack;goBack=function(){if(!$('busy').hidden)return true;if(!$('dialogLayer').hidden){closeDialog();return true;}if(!$('photoViewer').hidden){closePhotoViewer();return true;}if(!$('yearReader').hidden){closeYearbook();return true;}if($('reader').hidden){if(tab!=='years'){switchTab('years');return true;}return false;}return oldGoBack();};window.goBack=goBack;
 const oldLock=lock;lock=function(){oldLock();const viewer=!$('photoViewer').hidden;$('reader').inert=viewer||!$('dialogLayer').hidden;if(!$('yearReader').hidden){$('app').inert=true;document.querySelector('.bottom-nav').inert=true;$('yearReader').inert=viewer||!$('dialogLayer').hidden;document.body.classList.add('lock');}if(!$('photoViewer').hidden){$('app').inert=true;document.querySelector('.bottom-nav').inert=true;document.body.classList.add('lock');}};
@@ -399,20 +423,17 @@ const addPhotoV1=$('addPhoto').onclick;$('addPhoto').onclick=()=>addPhotoV1();
 if(state?.gallery?.length&&globalThis.Android?.galleryAccess&&Android.galleryAccess()==='denied')window.onGalleryPermissionChanged();
 // Keep source-file metadata associated with its successful import, even if another file fails decoding.
 $('photoInput').onchange=async e=>{const b=current();if(!b)return;const files=[...e.target.files],metadata=window.nativePhotoMetadata||[];window.nativePhotoMetadata=[];if(!files.length)return;if(files.length>100){showToast('每批最多添加 100 张照片，请分批导入。',true);return;}busy(true);const added=[];let failed=0;try{for(let i=0;i<files.length;i++){$('busyText').textContent=`正在整理照片 ${i+1} / ${files.length}`;try{const src=await compress(files[i]);let date=metadata[i]?.date||'',dateSource=date?'taken':'';if(!validPhotoDate(date)){const match=files[i].name.match(/(?:^|\D)((?:19|20)\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:\D|$)/);date=match?`${match[1]}-${match[2]}-${match[3]}`:'';dateSource=date?'filename':'';}added.push({id:uid(),src,caption:'',date:validPhotoDate(date)?date:'',dateSource,filename:files[i].name,layout:'classic'});}catch{failed++;}}if(added.length){const oldLength=b.pages.length;b.pages.push(...added);b.updated=Date.now();if(await save()){pageIndex=oldLength;renderReader();renderYearShelf();showToast(`已添加 ${added.length} 张照片${failed?'，'+failed+' 张格式不支持':''}。日期可在编辑页校正。`);}else b.pages.splice(oldLength);}else showToast('未能导入照片，请选择 JPG、PNG 或 WebP。',true);}catch{showToast('导入失败，请减少照片数量后重试。',true);}finally{busy(false);}};
-window.onNativeGalleryChanged=(foreground=false)=>{
- if(!state||(!state.gallery.length&&!state.galleryAccess)||!globalThis.Android?.refreshGallery)return;
+window.onNativeGalleryChanged=(foreground=false,token=galleryGeneration+1)=>{
+ if(!state||(!state.gallery.length&&!state.galleryAccess&&!galleryInteractive)||!globalThis.Android?.refreshGallery)return;
  const access=Android.galleryAccess?.();
- if(access==='denied'||(foreground&&access==='partial'&&state.gallery.length)){
-  window.onGalleryPermissionChanged();
+ if(access==='denied'||(foreground&&access==='partial')){
+  window.onGalleryPermissionChanged(token);
   return;
  }
- if(!galleryRunning)Android.refreshGallery();
+ Android.refreshGallery();
 };
 let customResizeTimer;window.addEventListener('resize',()=>{if($('reader').hidden)return;clearTimeout(customResizeTimer);customResizeTimer=setTimeout(()=>{if(!$('reader').hidden)renderReader();},220);});
 const galleryFallbackText=renderYearShelf;renderYearShelf=function(){galleryFallbackText();if(!state)return;const fallback=(state.gallery||[]).filter(p=>p.dateSource==='added').length;if(fallback)$('galleryStatus').textContent+=` · ${fallback} 个影像缺拍摄时间，按入库时间归档`;const undated=(state.gallery||[]).filter(p=>!validPhotoDate(p.date)).length;if(undated)$('galleryStatus').textContent+=` · ${undated} 个系统影像无有效日期，未加入年鉴`;};
-// Refresh an existing native index only after IndexedDB has finished opening.
-const firstShelf=renderShelf;let nativeInitialRefresh=false;renderShelf=function(){firstShelf();if(!nativeInitialRefresh&&state){nativeInitialRefresh=true;if(state.gallery?.length&&globalThis.Android?.refreshGallery){if(Android.galleryAccess()==='denied')window.onGalleryPermissionChanged();else Android.refreshGallery();}}};
-
 // The pinned engine recognizes quick swipes within 250ms. For a slower horizontal
 // touch release, settle through its public cancel/turn APIs; geometry remains upstream.
 function bindSlowTouchTurn(host,getEngine){let track=null;host.addEventListener('pointerdown',e=>{if(getEngine()?.isWebGL){track=null;return;}if(!e.isPrimary){track=null;return;}if(e.pointerType==='mouse')return;track={id:e.pointerId,x:e.clientX,y:e.clientY,time:performance.now()};},true);host.addEventListener('pointercancel',()=>track=null,true);host.addEventListener('pointerup',e=>{const start=track;track=null;if(!start||start.id!==e.pointerId)return;const dx=e.clientX-start.x,dy=e.clientY-start.y;if(performance.now()-start.time<200||Math.abs(dx)<host.clientWidth*.22||Math.abs(dy)>Math.abs(dx)*.5)return;const engine=getEngine();if(!engine)return;e.stopImmediatePropagation();engine.cancelTurn();if(dx<0)engine.flipNext();else engine.flipPrev();},true);}

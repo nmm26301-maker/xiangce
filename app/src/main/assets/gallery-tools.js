@@ -1,12 +1,14 @@
 /* Photo management operates on FlipYear records. Android system originals stay in MediaStore. */
 'use strict';
 function photoLocation(photo){
+ if(!photo||photo.searchSource==='device'||!photo.bookId&&/^device-(?:video-)?[1-9][0-9]*$/.test(photo.id||''))return null;
  if(photo.bookId)return state.books.find(book=>!book.demo&&book.id===photo.bookId);
  if((state.dailyPhotos||[]).some(item=>item.id===photo.id))return journalMediaBook('daily');
  return state.books.find(book=>!book.demo&&book.pages.includes(photo));
 }
 function canFavorite(photo){return !!photoLocation(photo)||/^device-(?:video-)?[1-9][0-9]*$/.test(photo?.id||'');}
 function isFavorite(photo){
+ if(!photo)return false;
  const book=photoLocation(photo);
  return book?book.pages.find(item=>item.id===photo.id)?.favorite===true:state.deviceFavorites?.[photo.id]===true;
 }
@@ -52,7 +54,8 @@ async function movePhotosToTrash(photos){
   if(!groups.has(book.pages))groups.set(book.pages,new Set());
   if(groups.get(book.pages).has(page))continue;
   groups.get(book.pages).add(page);
-  entries.push({key:uid(),photo:page,bookId:book.id,bookTitle:book.title||'',index,removedAt:Date.now()});
+  entries.push({key:uid(),photo:page,bookId:book.id,bookTitle:book.title||'',index,removedAt:Date.now(),
+   previousId:book.pages[index-1]?.id,nextId:book.pages[index+1]?.id});
  }
  if(!entries.length)return 0;
  const previous=state.photoTrash;
@@ -83,9 +86,14 @@ async function restoreTrash(photos){
    }
   }
   if(!snapshots.has(book.pages))snapshots.set(book.pages,book.pages.slice());
-  book.pages.splice(Math.min(item.index,book.pages.length),0,item.photo);
+  const next=book.pages.findIndex(page=>page.id===item.nextId),before=book.pages.findIndex(page=>page.id===item.previousId);
+  const insertion=next>=0?next:before>=0?before+1:Math.min(item.index,book.pages.length);
+  book.pages.splice(insertion,0,item.photo);
  }
- state.photoTrash=previous.filter(item=>!keys.has(item.key));
+ state.photoTrash=previous.filter(item=>!keys.has(item.key)).map(item=>{
+  const recoveredBook=recovered.get(item.bookId);
+  return recoveredBook?{...item,bookId:recoveredBook.id}:item;
+ });
  if(await save()){redrawManagedPhotos();return restore.length;}
  state.photoTrash=previous;state.books=previousBooks;
  for(const [pages,snapshot] of snapshots)pages.splice(0,pages.length,...snapshot);
@@ -123,22 +131,22 @@ favoriteToggle.onclick=async()=>{
 
 function searchCollectionRecords(){
  const photos=(state.dailyPhotos||[]).map(photo=>({...photo,searchSource:'daily'}));
- for(const photo of state.gallery||[])photos.push({...photo,searchSource:'device'});
+ for(const photo of state.gallery||[])photos.push(photo);
  for(const book of state.books){
   if(book.demo)continue;
   for(const photo of book.pages)photos.push({...photo,bookId:book.id,bookTitle:book.title,searchSource:'book'});
  }
  return photos.sort((a,b)=>{const left=a.date||'',right=b.date||'';return left===right?0:left<right?1:-1;});
 }
-function openManagedPhotos(mode,trigger){
+function openManagedPhotos(mode,trigger,previous={}){
  const trash=mode==='trash';
  const photos=trash?trashEntries().map(item=>({...item.photo,trashKey:item.key})):
   searchCollectionRecords().filter(isFavorite);
  const title=trash?'回收站':'收藏';
- const filters={query:'',kind:'all',page:0,management:mode,trigger};
+ const filters={query:previous.query||'',kind:previous.kind||'all',page:previous.page||0,management:mode,trigger};
  browsePhotoPicker(title,photos,filters,-1,(index,matches)=>{
   showPhoto(matches.map(item=>item.photo),matches.findIndex(item=>item.index===index));
-  resumeCollectionSearch=()=>openManagedPhotos(mode,trigger);
+  resumeCollectionSearch=()=>openManagedPhotos(mode,trigger,filters);
  });
  $('photoPicker').dataset.collectionSearch='true';
  if(!photos.length)$('photoPickerEmpty').textContent=trash?'回收站为空':'还没有收藏的照片或视频';
@@ -148,24 +156,31 @@ function installCollectionActions(filters,photos,picker){
  const scope=filters.management,trash=scope==='trash';
  const toolbar=el('div','photo-management');
  const toggle=el('button','secondary','批量选择'),status=el('span','photo-picker-results');
+ status.setAttribute('role','status');
  const actions=el('div','photo-management-actions');
+ const sheet=el('button','secondary','选中本页'),clear=el('button','secondary','清除选择');
  const first=el('button','secondary',trash?'恢复':scope==='favorites'?'取消收藏':'收藏'),
   second=el('button','secondary',trash?'移出回收站':'移到回收站');
- toolbar.append(toggle,status,actions);actions.append(first,second);
+ toolbar.append(toggle,status,actions);actions.append(sheet,clear,first,second);
  picker.querySelector('.photo-picker-tools').after(toolbar);
  const selected=new Set();
  const pdf=!trash&&globalThis.PhotoBook?.save?el('button','secondary','导出 PDF'):null;
  if(pdf){actions.append(pdf);pdf.onclick=()=>exportPhotoBook('我的照片书',items());}
  toggle.hidden=!photos.length;
- let enabled=false;
- function refresh(){
+ let enabled=false,saving=false,visible=[];
+ function refresh(indices=visible){
+  visible=indices;
+  const list=items();
   status.textContent=enabled?`已选 ${selected.size} 项`:'';
   toggle.textContent=enabled?'退出选择':'批量选择';
   actions.hidden=!enabled;
-  if(pdf)pdf.disabled=![...selected].some(index=>!isVideo(photos[index]));
-  first.disabled=!selected.size;
-  second.disabled=!selected.size||(!trash&&[...selected].some(index=>!canRecycle(photos[index])));
-  second.title=!trash&&second.disabled&&selected.size?'仅可回收自建相册和每日照片中的项目':'';
+  toggle.disabled=saving;
+  sheet.disabled=saving||!visible.length||visible.every(index=>selected.has(index));
+  clear.disabled=saving||!selected.size;
+  if(pdf)pdf.disabled=saving||!list.some(photo=>!isVideo(photo));
+  first.disabled=saving||!list.length;
+  second.disabled=saving||!list.length||(!trash&&list.some(photo=>!canRecycle(photo)));
+  second.title=!trash&&list.some(photo=>!canRecycle(photo))?'仅可回收自建相册和每日照片中的项目':'';
   for(const card of picker.querySelectorAll('.photo-picker-card')){
    if(enabled)card.setAttribute('aria-pressed',String(selected.has(Number(card.dataset.photoIndex))));
    else card.removeAttribute('aria-pressed');
@@ -173,35 +188,42 @@ function installCollectionActions(filters,photos,picker){
  }
  function items(){return [...selected].map(index=>photos[index]);}
  function reopen(){
-  if(scope==='all')openCollectionSearch(filters.trigger);
-  else openManagedPhotos(scope,filters.trigger);
+  if(scope==='all')openCollectionSearch(filters.trigger,filters);
+  else openManagedPhotos(scope,filters.trigger,filters);
  }
+ const stillOpen=()=>!$('dialogLayer').hidden&&$('photoPicker')===picker;
  first.onclick=async()=>{
-  const list=items();first.disabled=second.disabled=toggle.disabled=true;
-  if(trash){
-   const count=await restoreTrash(list);
-   if(count){closeDialog();reopen();showToast(`已恢复 ${count} 项`);return;}
-  }else if(await setFavorites(list,scope!=='favorites')){
-   showToast(scope==='favorites'?'已取消所选收藏':'已收藏所选项目');
-   if(scope==='favorites'){closeDialog();reopen();return;}
-   enabled=false;selected.clear();
-  }
-  toggle.disabled=false;refresh();
+  const list=items();
+  saving=true;refresh();
+  try{
+   if(trash){
+    const count=await restoreTrash(list);
+    if(count){if(stillOpen()){closeDialog();reopen();}showToast(`已恢复 ${count} 项`);}
+   }else if(await setFavorites(list,scope!=='favorites')){
+    showToast(scope==='favorites'?'已取消所选收藏':'已收藏所选项目');
+    if(scope==='favorites'){
+     if(stillOpen()){closeDialog();reopen();}
+    }else{enabled=false;selected.clear();}
+   }
+  }finally{saving=false;if(stillOpen())refresh();}
  };
  second.onclick=()=>{
   const list=items();
   const message=trash?'所选记录会从回收站移除。可在设置中释放应用内未使用的媒体副本。':'所选项目会移到 FlipYear 回收站，可以恢复。手机系统相册中的原件会保留。';
   closeDialog();
   openDialog(trash?'移出回收站？':'移到回收站？',`<p>${message}</p><div class="dialog-buttons"><button class="secondary" id="cancelPhotoRecycle">取消</button><button class="primary" id="confirmPhotoRecycle">确认处理 ${list.length} 项</button></div>`);
-  $('cancelPhotoRecycle').onclick=()=>{closeDialog();reopen();};
-  $('confirmPhotoRecycle').onclick=async()=>{
-   $('confirmPhotoRecycle').disabled=$('cancelPhotoRecycle').disabled=true;
+  const confirm=$('confirmPhotoRecycle'),cancel=$('cancelPhotoRecycle');
+  cancel.onclick=()=>{closeDialog();reopen();};
+  confirm.onclick=async()=>{
+   confirm.disabled=cancel.disabled=true;
    const count=await (trash?removeFromTrash(list):movePhotosToTrash(list));
-   closeDialog();reopen();
+   if(!$('dialogLayer').hidden&&$('confirmPhotoRecycle')===confirm){closeDialog();reopen();}
    if(count)showToast(trash?`已移除 ${count} 项`:`已放入回收站 ${count} 项`);
   };
  };
  toggle.onclick=()=>{enabled=!enabled;selected.clear();refresh();};
+ sheet.onclick=()=>{for(const index of visible)selected.add(index);refresh();};
+ clear.onclick=()=>{selected.clear();refresh();};
  if(scope==='all'){
   const favorites=el('button','secondary','收藏夹'),recycle=el('button','secondary','回收站');
   toolbar.prepend(favorites,recycle);
@@ -211,6 +233,7 @@ function installCollectionActions(filters,photos,picker){
  refresh();
  return {refresh,select(index){
   if(!enabled)return false;
+  if(saving)return true;
   if(selected.has(index))selected.delete(index);else selected.add(index);
   refresh();return true;
  }};

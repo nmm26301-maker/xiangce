@@ -18,15 +18,15 @@ import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 系统照片与视频的本地索引及按需封面，不读取定位、不上传原始媒体。 */
 final class MediaLibrary {
     interface Callback { void script(String code); }
     private final Activity activity;
     private final Callback callback;
-    private final AtomicBoolean scanning = new AtomicBoolean(false);
-    private final AtomicBoolean rescanRequested = new AtomicBoolean();
+    private volatile long generation;
+    private boolean scanning;
+    private boolean scanAgain;
     private static final String PARTIAL = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
 
     MediaLibrary(Activity owner, Callback sink) { activity = owner; callback = sink; }
@@ -56,38 +56,65 @@ final class MediaLibrary {
 
     void permissionResult() {
         if ("denied".equals(access())) {
-            callback.script("window.finishGalleryImport && window.finishGalleryImport('denied','未获得照片权限，仍可手动制作相册。')");
-        } else scan();
+            long rejected = cancelScan();
+            callback.script("window.finishGalleryImport?.('denied','未获得照片权限，仍可手动制作相册。',null," + rejected + ")");
+        } else {
+            long invalidated = cancelScan();
+            callback.script("window.onGalleryPermissionChanged?.(" + invalidated + ",false)");
+            scan();
+        }
     }
 
-    void scan() {
-        if (!scanning.compareAndSet(false, true)) { rescanRequested.set(true); return; }
-        new Thread(() -> {
-            callback.script("window.beginGalleryImport && window.beginGalleryImport()");
-            String error = null;
-            try {
-                if (!"denied".equals(typeAccess(false))) scanCollection(false);
-                if (!"denied".equals(typeAccess(true))) scanCollection(true);
-            } catch (Exception e) {
-                android.util.Log.e("FlipYear", "系统相册索引失败", e);
-                error = "读取中断，保留原有年鉴。请检查照片权限后重新扫描。";
+    synchronized long cancelScan() {
+        scanAgain = false;
+        return ++generation;
+    }
+
+    synchronized void scan() {
+        if (scanning) {
+            scanAgain = true;
+            return;
+        }
+        scanning = true;
+        final long token = ++generation;
+        new Thread(() -> runScan(token), "flipyear-media-index").start();
+    }
+
+    private void runScan(long token) {
+        callback.script("window.beginGalleryImport?.(" + token + ")");
+        String fingerprint = accessFingerprint();
+        String error = null;
+        try {
+            if (token == generation && !"denied".equals(typeAccess(false))) scanCollection(false, token);
+            if (token == generation && !"denied".equals(typeAccess(true))) scanCollection(true, token);
+            if (!fingerprint.equals(accessFingerprint())) error = "照片授权已变化，请重新扫描。";
+        } catch (Exception e) {
+            android.util.Log.e("FlipYear", "系统相册索引失败", e);
+            error = "读取中断，请检查照片权限后重新扫描。";
+        } finally {
+            synchronized (this) {
+                if (token == generation) {
+                    String code = "window.finishGalleryImport?.(" + JSONObject.quote(access()) + "," +
+                        (error == null ? "null" : JSONObject.quote(error)) + "," + accessDetails() + "," + token + ")";
+                    callback.script(code);
+                }
+                scanning = false;
+                if (scanAgain) {
+                    scanAgain = false;
+                    scan();
+                }
             }
-            String code = "window.finishGalleryImport && window.finishGalleryImport(" + JSONObject.quote(access()) + "," +
-                (error == null ? "null" : JSONObject.quote(error)) + "," + accessDetails().toString() + ")";
-            callback.script(code);
-            scanning.set(false);
-            if (rescanRequested.getAndSet(false)) scan();
-        }, "flipyear-media-index").start();
+        }
     }
 
-    private void scanCollection(boolean video) throws Exception {
+    private void scanCollection(boolean video, long token) throws Exception {
         Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
         String[] projection = {"_id", "datetaken", "date_added", "date_modified", "_display_name", "bucket_display_name", video ? "duration" : "width"};
         try (Cursor c = activity.getContentResolver().query(collection, projection, null, null, "datetaken DESC, _id DESC")) {
             if (c == null) throw new java.io.IOException("无法读取系统影像索引");
             JSONArray batch = new JSONArray();
             SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            while (c.moveToNext()) {
+            while (token == generation && c.moveToNext()) {
                 long id = c.getLong(0), taken = c.getLong(1), added = c.getLong(2), changed = c.getLong(3);
                 JSONObject p = new JSONObject();
                 p.put("id", video ? "device-video-" + id : "device-" + id);
@@ -98,13 +125,15 @@ final class MediaLibrary {
                 p.put("dateSource", taken > 0 ? "taken" : added > 0 ? "added" : "unknown");
                 p.put("filename", c.getString(4)); p.put("bucket", c.getString(5)); p.put("caption", "");
                 batch.put(p);
-                if (batch.length() >= 200) { sendBatch(batch); batch = new JSONArray(); }
+                if (batch.length() >= 200) { sendBatch(batch, token); batch = new JSONArray(); }
             }
-            if (batch.length() > 0) sendBatch(batch);
+            if (batch.length() > 0) sendBatch(batch, token);
         }
     }
 
-    private void sendBatch(JSONArray batch) { callback.script("window.receiveGalleryBatch && window.receiveGalleryBatch(" + batch.toString() + ")"); }
+    private void sendBatch(JSONArray batch, long token) {
+        if (token == generation) callback.script("window.receiveGalleryBatch?.(" + batch + "," + token + ")");
+    }
 
     JSONArray selectedMetadata(Uri[] uris) {
         JSONArray result = new JSONArray();
