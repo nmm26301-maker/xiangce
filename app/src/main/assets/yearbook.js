@@ -364,22 +364,32 @@ function closeRemovedMedia(previous,next){
   if(!$('yearReader').hidden&&yearPhotos.some(removed))closeYearbook();
  }
 }
-window.finishGalleryImport=async(access,error,details,token=galleryGeneration)=>{
+window.finishGalleryImport=async(access,error,details,token=galleryGeneration,checkpoint='',unchanged=false)=>{
  if(token<galleryGeneration)return;
  if(token>galleryGeneration){galleryGeneration=token;galleryPending=null;}
  if(!state){galleryPending=null;return;}
+ const stamp=access==='full'&&!error&&(unchanged||Array.isArray(galleryPending))&&/^[a-zA-Z0-9_-]{43}$/.test(checkpoint)?checkpoint:'';
+ if(unchanged&&(!stamp||state.galleryAccess!=='full'||state.galleryCheckpoint!==stamp)){
+  globalThis.Android?.refreshGallery?.('');
+  return;
+ }
+ if(unchanged&&galleryInteractive)return;
  const previous=state.gallery,interactive=galleryInteractive;
  const next=error?permittedGallery(previous,access,details):
   access==='denied'?[]:galleryPending?.filter(p=>!details||(isVideo(p)?details.videos:details.images)!=='denied')??previous;
  galleryPending=null;galleryInteractive=false;
  if(interactive)busy(false);
- if(!sameGallery(previous,next)||access!==state.galleryAccess){
+ const changed=!sameGallery(previous,next)||access!==state.galleryAccess,savedStamp=state.galleryCheckpoint||'';
+ if(changed){
   state.gallery=next;state.galleryAccess=access;
   closeRemovedMedia(previous,next);
   renderYearShelf();
   if(tab==='memories')renderToday();
-  if(!await save(true)||token!==galleryGeneration)return;
  }else if(interactive)renderYearShelf();
+ if(changed||stamp!==savedStamp){
+  state.galleryCheckpoint=stamp;
+  if(!await save(true)||token!==galleryGeneration)return;
+ }
  if(error)showToast(error,true);
  else if(interactive)showToast('已连接 '+mediaSummary(state.gallery)+(access==='partial'?'（仅已授权范围）':''));
 };
@@ -389,12 +399,12 @@ window.onGalleryPermissionChanged=(token=galleryGeneration+1,rescan=true)=>{
  if(!state||(!state.gallery.length&&!state.galleryAccess&&!galleryInteractive))return;
  const access=globalThis.Android?.galleryAccess?.()||'denied';
  const previous=state.gallery;
- if(previous.length||state.galleryAccess!==access){
-  state.gallery=[];state.galleryAccess=access;
+ if(previous.length||state.galleryAccess!==access||state.galleryCheckpoint){
+  state.gallery=[];state.galleryAccess=access;state.galleryCheckpoint='';
   closeRemovedMedia(previous,state.gallery);save(true);renderYearShelf();
   if(tab==='memories')renderToday();
  }
- if(access!=='denied'){if(rescan)globalThis.Android?.refreshGallery?.();}
+ if(access!=='denied'){if(rescan)globalThis.Android?.refreshGallery?.('');}
  else if(galleryInteractive){galleryInteractive=false;busy(false);}
 };
 const oldGoBack=goBack;goBack=function(){if(!$('busy').hidden)return true;if(!$('dialogLayer').hidden){closeDialog();return true;}if(!$('photoViewer').hidden){closePhotoViewer();return true;}if(!$('yearReader').hidden){closeYearbook();return true;}if($('reader').hidden){if(tab!=='years'){switchTab('years');return true;}return false;}return oldGoBack();};window.goBack=goBack;
@@ -531,14 +541,14 @@ const addPhotoV1=$('addPhoto').onclick;$('addPhoto').onclick=()=>addPhotoV1();
 if(state?.gallery?.length&&globalThis.Android?.galleryAccess&&Android.galleryAccess()==='denied')window.onGalleryPermissionChanged();
 // Keep source-file metadata associated with its successful import, even if another file fails decoding.
 $('photoInput').onchange=async e=>{const b=current();if(!b)return;const files=[...e.target.files],metadata=window.nativePhotoMetadata||[];window.nativePhotoMetadata=[];if(!files.length)return;if(files.length>100){showToast('每批最多添加 100 张照片，请分批导入。',true);return;}busy(true);const added=[];let failed=0;try{for(let i=0;i<files.length;i++){$('busyText').textContent=`正在整理照片 ${i+1} / ${files.length}`;try{const src=await compress(files[i]);let date=metadata[i]?.date||'',dateSource=date?'taken':'';if(!validPhotoDate(date)){const match=files[i].name.match(/(?:^|\D)((?:19|20)\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:\D|$)/);date=match?`${match[1]}-${match[2]}-${match[3]}`:'';dateSource=date?'filename':'';}added.push({id:uid(),src,caption:'',date:validPhotoDate(date)?date:'',dateSource,filename:files[i].name,layout:'classic'});}catch{failed++;}}if(added.length){const oldLength=b.pages.length;b.pages.push(...added);b.updated=Date.now();if(await save()){pageIndex=oldLength;renderReader();renderYearShelf();showToast(`已添加 ${added.length} 张照片${failed?'，'+failed+' 张格式不支持':''}。日期可在编辑页校正。`);}else b.pages.splice(oldLength);}else showToast('未能导入照片，请选择 JPG、PNG 或 WebP。',true);}catch{showToast('导入失败，请减少照片数量后重试。',true);}finally{busy(false);}};
-window.onNativeGalleryChanged=(foreground=false,token=galleryGeneration+1)=>{
+window.onNativeGalleryChanged=(foreground=false,token=galleryGeneration+1,force=false)=>{
  if(!state||(!state.gallery.length&&!state.galleryAccess&&!galleryInteractive)||!globalThis.Android?.refreshGallery)return;
  const access=Android.galleryAccess?.();
  if(access==='denied'||(foreground&&access==='partial')){
   window.onGalleryPermissionChanged(token);
   return;
  }
- Android.refreshGallery();
+ Android.refreshGallery(!force&&access==='full'&&state.galleryAccess==='full'?state.galleryCheckpoint||'':'');
 };
 let customResizeTimer;window.addEventListener('resize',()=>{if($('reader').hidden)return;clearTimeout(customResizeTimer);customResizeTimer=setTimeout(()=>{if(!$('reader').hidden)renderReader();},220);});
 const galleryFallbackText=renderYearShelf;renderYearShelf=function(){galleryFallbackText();if(!state)return;const fallback=(state.gallery||[]).filter(p=>p.dateSource==='added').length;if(fallback)$('galleryStatus').textContent+=` · ${fallback} 个影像缺拍摄时间，按入库时间归档`;const undated=(state.gallery||[]).filter(p=>!validPhotoDate(p.date)).length;if(undated)$('galleryStatus').textContent+=` · ${undated} 个系统影像无有效日期，未加入年鉴`;};

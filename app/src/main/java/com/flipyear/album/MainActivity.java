@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
     private volatile int pendingWidgetId;
     private android.database.ContentObserver mediaObserver;
     private final android.os.Handler mediaHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable notifyMedia = () -> { MemoryWidget.refresh(this); if (web != null) web.evaluateJavascript("window.onNativeGalleryChanged && window.onNativeGalleryChanged()", null); };
+    private final Runnable notifyMedia = () -> { MemoryWidget.refresh(this); if (web != null) web.evaluateJavascript("window.onNativeGalleryChanged?.(false,undefined,true)", null); };
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -258,12 +258,12 @@ public final class MainActivity extends Activity {
         public String galleryAccess() { return mediaLibrary.access(); }
 
         @JavascriptInterface
-        public void refreshGallery() {
+        public void refreshGallery(String checkpoint) {
             runOnUiThread(() -> {
                 if ("denied".equals(mediaLibrary.access())) {
                     long invalidated = mediaLibrary.cancelScan();
                     if (web != null) web.evaluateJavascript("window.onGalleryPermissionChanged?.(" + invalidated + ")", null);
-                } else mediaLibrary.scan();
+                } else mediaLibrary.scan(checkpoint);
             });
         }
 
@@ -390,6 +390,8 @@ public final class MainActivity extends Activity {
         } else if (web != null && currentAccess.contains("partial")) {
             long invalidated = mediaLibrary.cancelScan();
             web.evaluateJavascript("window.onNativeGalleryChanged?.(true," + invalidated + ")", null);
+        } else if (web != null && android.os.Build.VERSION.SDK_INT >= 30 && !previousAccess.isEmpty() && "full/full".equals(currentAccess)) {
+            web.evaluateJavascript("window.onNativeGalleryChanged?.()", null);
         }
         previousAccess = currentAccess;
         observeLibrary();

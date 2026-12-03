@@ -61,7 +61,12 @@ async function checkPhoto(page,viewport,label){
   if(await p.locator('#readerToolsToggle').getAttribute('aria-expanded')==='false')await p.locator('#readerToolsToggle').click();
   await p.locator('#readerAlbumPicker').click();
   await p.locator('#photoPickerSearch').fill('长相册第240张');
-  await p.locator('#photoPickerGrid [data-photo-index="239"]').click();
+  assert.equal(await p.locator('#photoPickerGrid [data-photo-index="239"]').count(),1);
+  await p.locator('#photoPickerSearch').fill('第 ４２１ 页');
+  assert.equal(await p.locator('#photoPickerEmpty').isVisible(),true);
+  await p.locator('#photoPickerSearch').fill('第 ２４０ 页');
+  assert.equal(await p.locator('#photoPickerGrid button').count(),1);
+  await p.locator('#photoPickerSearch').press('Enter');
   await p.waitForFunction(()=>pageIndex===239);
   assert.ok(await p.locator('#stage .page-image[data-photo-index="239"][src]').count()>0);
   assert.equal(await p.locator('#stage .page-image[data-photo-index="200"][src]').count(),0);

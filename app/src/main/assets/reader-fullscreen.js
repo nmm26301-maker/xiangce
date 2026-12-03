@@ -51,7 +51,7 @@ readerAlbumPicker.id='readerAlbumPicker';readerAlbumPicker.type='button';readerT
 readerAlbumPicker.onclick=()=>{
  const book=current();
  if(!book||book.pages.length<2)return;
- browsePhotoPicker('选择相册页',book.pages,{query:'',kind:'all',page:0},pageIndex,index=>{
+ browsePhotoPicker('选择相册页',book.pages,{query:'',kind:'all',page:0,numericPages:true},pageIndex,index=>{
   setReaderTools(false);readerToolsToggle.focus();jump(index);
  });
 };

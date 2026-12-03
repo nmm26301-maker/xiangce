@@ -15,9 +15,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
+import java.util.TimeZone;
 
 /** 系统照片与视频的本地索引及按需封面，不读取定位、不上传原始媒体。 */
 final class MediaLibrary {
@@ -26,7 +31,7 @@ final class MediaLibrary {
     private final Callback callback;
     private volatile long generation;
     private boolean scanning;
-    private boolean scanAgain;
+    private String queuedCheckpoint;
     private static final String PARTIAL = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
 
     MediaLibrary(Activity owner, Callback sink) { activity = owner; callback = sink; }
@@ -66,27 +71,56 @@ final class MediaLibrary {
     }
 
     synchronized long cancelScan() {
-        scanAgain = false;
+        queuedCheckpoint = null;
         return ++generation;
     }
 
-    synchronized void scan() {
+    void scan() { scan(""); }
+
+    synchronized void scan(String knownCheckpoint) {
+        String checkpoint = knownCheckpoint != null && knownCheckpoint.matches("[a-zA-Z0-9_-]{43}") ? knownCheckpoint : "";
         if (scanning) {
-            scanAgain = true;
+            // A manual or permission-driven request takes priority over an automatic refresh.
+            if (!"".equals(queuedCheckpoint)) queuedCheckpoint = checkpoint;
             return;
         }
         scanning = true;
         final long token = ++generation;
-        new Thread(() -> runScan(token), "flipyear-media-index").start();
+        new Thread(() -> runScan(token, checkpoint), "flipyear-media-index").start();
     }
 
-    private void runScan(long token) {
-        callback.script("window.beginGalleryImport?.(" + token + ")");
-        String fingerprint = accessFingerprint();
-        String error = null;
+    private String currentCheckpoint(String fingerprint) {
+        if (Build.VERSION.SDK_INT < 30 || !"full/full".equals(fingerprint)) return "";
         try {
-            if (token == generation && !"denied".equals(typeAccess(false))) scanCollection(false, token);
-            if (token == generation && !"denied".equals(typeAccess(true))) scanCollection(true, token);
+            ArrayList<String> volumes = new ArrayList<>(MediaStore.getExternalVolumeNames(activity));
+            if (volumes.isEmpty()) return "";
+            Collections.sort(volumes);
+            JSONArray snapshot = new JSONArray().put("flipyear-index-v1").put(Build.FINGERPRINT).put(TimeZone.getDefault().getID());
+            for (String volume : volumes) {
+                String version = MediaStore.getVersion(activity, volume);
+                if (version == null) return "";
+                snapshot.put(new JSONArray().put(volume).put(version).put(MediaStore.getGeneration(activity, volume)));
+            }
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(snapshot.toString().getBytes(StandardCharsets.UTF_8));
+            return android.util.Base64.encodeToString(hash, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private void runScan(long token, String knownCheckpoint) {
+        String fingerprint = accessFingerprint();
+        String start = currentCheckpoint(fingerprint), completed = "", error = null;
+        boolean unchanged = !start.isEmpty() && start.equals(knownCheckpoint) && fingerprint.equals(accessFingerprint());
+        try {
+            if (!unchanged && token == generation) {
+                callback.script("window.beginGalleryImport?.(" + token + ")");
+                if (!"denied".equals(typeAccess(false))) scanCollection(false, token);
+                if (token == generation && !"denied".equals(typeAccess(true))) scanCollection(true, token);
+                if (token == generation && !start.isEmpty() && start.equals(currentCheckpoint(accessFingerprint()))) completed = start;
+            } else if (unchanged) {
+                completed = start;
+            }
             if (!fingerprint.equals(accessFingerprint())) error = "照片授权已变化，请重新扫描。";
         } catch (Exception e) {
             android.util.Log.e("FlipYear", "系统相册索引失败", e);
@@ -95,14 +129,14 @@ final class MediaLibrary {
             synchronized (this) {
                 if (token == generation) {
                     String code = "window.finishGalleryImport?.(" + JSONObject.quote(access()) + "," +
-                        (error == null ? "null" : JSONObject.quote(error)) + "," + accessDetails() + "," + token + ")";
+                        (error == null ? "null" : JSONObject.quote(error)) + "," + accessDetails() + "," + token + "," +
+                        JSONObject.quote(error == null ? completed : "") + "," + (unchanged && error == null) + ")";
                     callback.script(code);
                 }
                 scanning = false;
-                if (scanAgain) {
-                    scanAgain = false;
-                    scan();
-                }
+                String next = queuedCheckpoint;
+                queuedCheckpoint = null;
+                if (next != null) scan(next);
             }
         }
     }

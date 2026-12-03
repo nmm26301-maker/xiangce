@@ -149,6 +149,38 @@ const path=require('node:path');
    await finishGalleryImport('partial',null,details,13);
    if(state.gallery!==published)throw Error('Unchanged scan replaced the gallery snapshot');
   });
+  await page.evaluate(async()=>{
+   const stamp='A'.repeat(43),details={images:'full',videos:'full'},photo=state.gallery[0];
+   beginGalleryImport(20);receiveGalleryBatch([photo],20);
+   await finishGalleryImport('full',null,details,20,stamp);
+   const stored=await readDB();
+   if(stored.gallery.length!==1||stored.galleryCheckpoint!==stamp)throw Error('Gallery and checkpoint were not saved together');
+   const requests=[];
+   Android.galleryAccess=()=> 'full';Android.refreshGallery=value=>requests.push(value);
+   onNativeGalleryChanged();
+   if(requests.at(-1)!==stamp)throw Error('Automatic full refresh did not transmit the saved checkpoint');
+   onNativeGalleryChanged(false,undefined,true);
+   if(requests.at(-1)!=='')throw Error('MediaStore notifications must force a new scan');
+   const same=state.gallery,originalSave=save;
+   let saves=0;
+   save=async(...args)=>{saves++;return originalSave(...args);};
+   try{
+    await finishGalleryImport('full',null,details,21,stamp,true);
+    if(saves||state.gallery!==same)throw Error('An unchanged library was republished');
+   }finally{save=originalSave;}
+   galleryInteractive=true;busy(true,'Manual refresh');
+   await finishGalleryImport('full',null,details,21,stamp,true);
+   if(!galleryInteractive||$('busy').hidden)throw Error('Background cache hit finished a pending manual refresh');
+   galleryInteractive=false;busy(false);
+   await finishGalleryImport('full',null,details,22,'B'.repeat(43),true);
+   if(requests.at(-1)!=='')throw Error('A mismatched checkpoint did not request a fresh scan');
+   Android.galleryAccess=()=> 'partial';
+   onNativeGalleryChanged(true,23);
+   if(state.gallery.length||state.galleryCheckpoint||requests.at(-1)!=='')throw Error('A checkpoint was reused after the permission scope changed');
+   await writes;
+   const after=await readDB();
+   if(after.galleryCheckpoint||after.gallery.length)throw Error('Invalidated gallery snapshot was retained on disk');
+  });
   assert.deepEqual(errors,[]);
   console.log('PASS 12,000-photo catalog and calendar pagination, preview return, memories limits, mixed-selection cancellation, PDF and media management.');
  }finally{await browser.close();}

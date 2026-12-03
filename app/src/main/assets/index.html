@@ -40,25 +40,34 @@ function lock(){document.body.classList.toggle('lock',!$('reader').hidden||!$('d
 async function openDB(){return new Promise((resolve,reject)=>{const r=indexedDB.open('flipyear',1);r.onupgradeneeded=()=>r.result.createObjectStore('state');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
 async function readDB(){
  return new Promise((resolve,reject)=>{
-  const tx=db.transaction('state'),store=tx.objectStore('state'),main=store.get('main'),gallery=store.get('gallery');
-  tx.oncomplete=()=>{if(main.result&&Array.isArray(gallery.result))main.result.gallery=gallery.result;resolve(main.result);};
+  const tx=db.transaction('state'),store=tx.objectStore('state'),main=store.get('main'),gallery=store.get('gallery'),stamp=store.get('galleryCheckpoint');
+  tx.oncomplete=()=>{
+   if(main.result&&Array.isArray(gallery.result)){
+    main.result.gallery=gallery.result;
+    main.result.galleryCheckpoint=typeof stamp.result==='string'?stamp.result:'';
+   }
+   resolve(main.result);
+  };
   tx.onerror=tx.onabort=()=>reject(tx.error);
  });
 }
 async function writeDB(value,updateGallery=true){
  return new Promise((resolve,reject)=>{
-  const tx=db.transaction('state','readwrite'),store=tx.objectStore('state'),{gallery,...main}=value;
+  const tx=db.transaction('state','readwrite'),store=tx.objectStore('state'),{gallery,galleryCheckpoint,...main}=value;
   store.put(main,'main');
-  if(updateGallery&&Array.isArray(gallery))store.put(gallery,'gallery');
+  if(updateGallery&&Array.isArray(gallery)){
+   store.put(gallery,'gallery');
+   store.put(galleryCheckpoint||'','galleryCheckpoint');
+  }
   tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error);
  });
 }
 let writes=Promise.resolve(),splitGallery=false;
 async function save(updateGallery=false){
- const {gallery,...main}=state, snapshot=clone(main);
+ const {gallery,galleryCheckpoint,...main}=state, snapshot=clone(main);
  // The legacy embedded gallery is copied once, then independent of reading progress and settings.
  const putGallery=updateGallery||!splitGallery;
- if(putGallery&&Array.isArray(gallery))snapshot.gallery=gallery;
+ if(putGallery&&Array.isArray(gallery)){snapshot.gallery=gallery;snapshot.galleryCheckpoint=galleryCheckpoint;}
  const job=writes.then(()=>writeDB(snapshot,putGallery));
  writes=job.catch(()=>{});
  try{await job;splitGallery=true;return true;}

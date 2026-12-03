@@ -260,6 +260,14 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
   <div class="photo-picker-grid" id="photoPickerGrid" role="group" aria-label="照片和视频"></div>
   <p class="photo-picker-empty" id="photoPickerEmpty" hidden>没有符合条件的影像</p>`;
  const search=$('photoPickerSearch'),clear=$('photoPickerClear');
+ if(filters.numericPages){
+  search.placeholder='输入页码、日期、文件名或备注';
+  search.setAttribute('aria-label',search.placeholder);
+ }
+ function exactAlbumPage(query){
+  const match=filters.numericPages&&query.match(/^(?:第\s*)?([0-9]+)(?:\s*页)?$/);
+  return match?Number(match[1])-1:null;
+ }
  const management=window.installCollectionActions?.(filters,photos,$('photoPicker'));
  let sourceFilter;
  if(filters.source!==undefined){
@@ -319,8 +327,12 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
   if((focused===prev||focused===next)&&focused.disabled)range.focus();
  }
  function applyFilters(reopening=false){
-  const terms=normalizePhotoSearch(filters.query).trim().split(/\s+/).filter(Boolean);
-  matches=media.filter(item=>(filters.kind==='all'||filters.kind===item.kind)&&(filters.source===undefined||filters.source==='all'||filters.source===item.source)&&terms.every(term=>item.searchText.includes(term)));
+  const query=normalizePhotoSearch(filters.query).trim(),page=exactAlbumPage(query);
+  const terms=query.split(/\s+/).filter(Boolean);
+  matches=media.filter(item=>
+   (filters.kind==='all'||filters.kind===item.kind)&&
+   (filters.source===undefined||filters.source==='all'||filters.source===item.source)&&
+   (page===null?terms.every(term=>item.searchText.includes(term)):item.index===page));
   for(const button of typeButtons)button.setAttribute('aria-pressed',String(button.dataset.kind===filters.kind));
   clear.hidden=!filters.query;
   $('photoPickerResults').textContent=`${matches.length} 项`;
@@ -353,7 +365,9 @@ function browsePhotoPicker(title,photos,filters,activeIndex,onSelect){
   if(event.key==='Enter'&&!event.isComposing){
    event.preventDefault();
    updateSearch(true);
-   (grid.querySelector('button')||$('closeDialog')).focus();
+   const first=grid.querySelector('button');
+   if(first&&exactAlbumPage(normalizePhotoSearch(search.value).trim())!==null)first.click();
+   else (first||$('closeDialog')).focus();
   }
  };
  clear.onclick=()=>{search.value='';updateSearch(true);search.focus();};
