@@ -27,10 +27,10 @@ function refreshJournal(date){
 }
 async function acceptJournalImport(result){
  const date=(result.target||'').slice(4);if(!validPhotoDate(date))throw Error('记录日期无效，本次副本已撤回。');
- const pages=sanitizeOriginalPages(result.pages).map(p=>({...p,date,dateSource:'selected'}));
+ const pages=sanitizeOriginalPages(result.pages,JOURNAL_PHOTO_LIMIT).map(p=>({...p,date,dateSource:'selected'}));
  state.dailyPhotos=state.dailyPhotos||[];const before=state.dailyPhotos.length,oldTokens=state.completedVideoOperations;
  state.dailyPhotos.push(...pages);rememberAlbumResult(result.token);
- if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showToast(`${dateText(date)} · 已保存 ${pages.length} 张照片`);}
+ if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showToast(`${dateText(date)} · ${photoImportSummary(result,pages.length)}`);}
  else{state.dailyPhotos.splice(before);state.completedVideoOperations=oldTokens;ackAlbumResult(result.token,false);}
 }
 let browserJournalDate='';
@@ -40,7 +40,7 @@ function chooseJournalPhotos(date){
  stopAutoTurn();yearEngine?.cancelTurn();
  resumePhotoList=null;
  if(!$('photoViewer').hidden)closePhotoViewer();if(!$('dialogLayer').hidden)closeDialog();
- if(globalThis.AlbumMedia?.choosePhotos){busy(true,`为 ${dateText(date)} 选择照片，每批最多 20 张。`);try{AlbumMedia.choosePhotos('day:'+date);}catch{onAlbumMediaError('照片选择器无法打开');}}
+ if(globalThis.AlbumMedia?.choosePhotos){busy(true,`为 ${dateText(date)} 选择照片，每批最多 ${JOURNAL_PHOTO_LIMIT} 张。`);try{AlbumMedia.choosePhotos('day:'+date,JOURNAL_PHOTO_LIMIT);}catch{onAlbumMediaError('照片选择器无法打开');}}
  else{browserJournalDate=date;journalInput.value='';journalInput.click();}
 }
 journalInput.onchange=async()=>{

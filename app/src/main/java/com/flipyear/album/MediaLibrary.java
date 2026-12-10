@@ -14,6 +14,8 @@ import android.webkit.WebResourceResponse;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -174,20 +176,22 @@ final class MediaLibrary {
         if (uris == null) return result;
         for (Uri uri : uris) {
             JSONObject p = new JSONObject();
-            String date = "";
-            try (Cursor c = activity.getContentResolver().query(uri, new String[] {MediaStore.Images.Media.DATE_TAKEN}, null, null, null)) {
-                if (c != null && c.moveToFirst() && c.getLong(0) > 0) date = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(c.getLong(0)));
-            } catch (Exception ignored) { }
-            if (date.isEmpty()) {
-                try (InputStream stream = activity.getContentResolver().openInputStream(uri)) {
-                    String original = new ExifInterface(stream).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
-                    if (original != null && original.matches("\\d{4}:\\d{2}:\\d{2}.*")) date = original.substring(0,10).replace(':','-');
-                } catch (Exception ignored) { }
-            }
-            try { p.put("date", date); } catch (Exception ignored) { }
+            try { p.put("date", selectedPhotoDate(uri, null)); } catch (Exception ignored) { }
             result.put(p);
         }
         return result;
+    }
+
+    String selectedPhotoDate(Uri uri, File localCopy) {
+        try (Cursor c = activity.getContentResolver().query(uri, new String[] {MediaStore.Images.Media.DATE_TAKEN}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getLong(0) > 0)
+                return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(c.getLong(0)));
+        } catch (Exception ignored) { }
+        try (InputStream stream = localCopy == null ? activity.getContentResolver().openInputStream(uri) : new FileInputStream(localCopy)) {
+            String original = new ExifInterface(stream).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
+            if (original != null && original.matches("\\d{4}:\\d{2}:\\d{2}.*")) return original.substring(0, 10).replace(':', '-');
+        } catch (Exception ignored) { }
+        return "";
     }
 
     WebResourceResponse image(Uri request) {

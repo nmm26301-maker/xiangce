@@ -1063,6 +1063,9 @@ function updateYearNeighbours(){
 'use strict';
 const LOCAL_VIDEO=/^local-video-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LOCAL_PHOTO=/^local-photo-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const ALBUM_PHOTO_LIMIT=100;
+const JOURNAL_PHOTO_LIMIT=20;
+const ALBUM_PAGE_LIMIT=1000;
 function localPhotoId(id){return typeof id==='string'&&LOCAL_PHOTO.test(id)&&!/[\r\n]/.test(id);}
 function hasOriginal(p){return !isVideo(p)&&localPhotoId(p?.originalId);}
 function pageMediaIds(p){return [isVideo(p)?p.videoId:null,p.originalId,p.liveVideoId].filter(id=>localVideoId(id)||localPhotoId(id));}
@@ -1112,7 +1115,7 @@ window.onAlbumMediaResult=async()=>{
  const resultToken=url.split('/').pop();if((persisted.completedVideoOperations||[]).includes(resultToken)||(state.completedVideoOperations||[]).includes(resultToken)){ackAlbumResult(resultToken,true);busy(false);return;}
  let result;
  try{
-  busy(true,'正在读取视频操作结果…');const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw Error('视频结果暂不可读，请重新打开应用。');result=await response.json();
+  busy(true,'正在读取媒体操作结果…');const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw Error('媒体结果暂不可读，请重新打开应用。');result=await response.json();
   if(typeof result.token!=='string'||url!=='https://flipyear.local/album-result/'+result.token)throw Error('视频结果编号无效。');
   if((persisted.completedVideoOperations||[]).includes(result.token)||(state.completedVideoOperations||[]).includes(result.token)){ackAlbumResult(result.token,true);busy(false);return;}
   if(result.type==='pair'){
@@ -1125,11 +1128,16 @@ window.onAlbumMediaResult=async()=>{
    busy(false);return;
   }
   if(result.type==='import'||result.type==='importPhotos'){
-   if(result.type==='importPhotos'&&/^day:/.test(result.target||'')){await acceptJournalImport(result);busy(false);return;}
-   const book=state.books.find(b=>b.id===result.target);if(!book)throw Error('目标相册已不存在，本次视频副本已撤回。');
-   const pages=result.type==='importPhotos'?sanitizeOriginalPages(result.pages):sanitizeVideoPages(result.pages);if(book.pages.length+pages.length>1000)throw Error('一本相册最多 1000 页。');
+   const importingPhotos=result.type==='importPhotos';
+   if(importingPhotos&&/^day:/.test(result.target||'')){await acceptJournalImport(result);busy(false);return;}
+   const book=state.books.find(b=>b.id===result.target);if(!book)throw Error('目标相册已不存在，本次副本已撤回。');
+   const pages=importingPhotos?sanitizeOriginalPages(result.pages,ALBUM_PHOTO_LIMIT):sanitizeVideoPages(result.pages);
+   if(book.pages.length+pages.length>ALBUM_PAGE_LIMIT)throw Error(`一本相册最多 ${ALBUM_PAGE_LIMIT} 页。`);
    const oldLength=book.pages.length,oldTokens=state.completedVideoOperations,oldUpdated=book.updated;book.pages.push(...pages);book.updated=Date.now();rememberAlbumResult(result.token);
-   if(await save()){ackAlbumResult(result.token,true);renderShelf();if(current()?.id===book.id&&!$('reader').hidden){pageIndex=oldLength;renderReader();}showToast(`已添加 ${pages.length} 个影像，请检查拍摄日期并导出 ZIP 备份。`);}
+   if(await save()){
+    ackAlbumResult(result.token,true);renderShelf();if(current()?.id===book.id&&!$('reader').hidden){pageIndex=oldLength;renderReader();}
+    showToast(importingPhotos?photoImportSummary(result,pages.length):`已添加 ${pages.length} 段视频，请检查拍摄日期并导出 ZIP 备份。`);
+   }
    else{book.pages.splice(oldLength);book.updated=oldUpdated;state.completedVideoOperations=oldTokens;ackAlbumResult(result.token,false);}busy(false);return;
   }
   if(result.type!=='restore')throw Error('未知的视频操作。');
@@ -1153,8 +1161,12 @@ $('cleanupVideos').onclick=()=>{if(!globalThis.AlbumMedia?.cleanup){showToast('�
 const videoResultShelf=renderShelf;renderShelf=function(){videoResultShelf();onAlbumMediaResult();};
 if(state)onAlbumMediaResult();
 
-function sanitizeOriginalPages(pages){
- if(!Array.isArray(pages)||!pages.length||pages.length>20)throw Error('每批最多 20 张原图。');
+function photoImportSummary(result,count){
+ const skipped=result.unsupported>0?`，另有 ${result.unsupported} 张格式无法预览，已跳过`:'';
+ return `已导入 ${count} 张原片${skipped}。`;
+}
+function sanitizeOriginalPages(pages,limit){
+ if(!Array.isArray(pages)||!pages.length||pages.length>limit)throw Error(`每批请选择 1 至 ${limit} 张原片。`);
  return pages.map(p=>{validateOriginalPage(p);let date=validPhotoDate(p.date)?p.date:'';
   if(!date){const m=(p.filename||'').match(/(?:^|\D)((?:19|20)\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:\D|$)/);if(m&&validPhotoDate(`${m[1]}-${m[2]}-${m[3]}`))date=`${m[1]}-${m[2]}-${m[3]}`;}
   return {...p,id:uid(),kind:'photo',date,caption:'',layout:'classic'};
@@ -1163,8 +1175,11 @@ function sanitizeOriginalPages(pages){
 const compressedPhotoChooser=$('addPhoto').onclick;
 $('addPhoto').onclick=()=>{
  if(!globalThis.AlbumMedia?.choosePhotos)return compressedPhotoChooser();
- const book=current();if(!book)return;busy(true,'选择原文件：每批最多 20 张，不缩放、不转码。');
- try{AlbumMedia.choosePhotos(book.id);}catch{onAlbumMediaError('原图选择器无法打开');}
+ const book=current();if(!book)return;
+ const limit=Math.min(ALBUM_PHOTO_LIMIT,ALBUM_PAGE_LIMIT-book.pages.length);
+ if(limit<=0){showToast(`这本相册已满，可新建相册继续导入。`,true);return;}
+ busy(true,`请选择原片。此次最多 ${limit} 张，总大小上限 512 MB。`);
+ try{AlbumMedia.choosePhotos(book.id,limit);}catch{onAlbumMediaError('原片选择器无法打开');}
 };
 
 if(globalThis.AlbumMedia?.saveEncryptedArchive&&globalThis.AlbumMedia?.restoreEncryptedArchive){
@@ -5935,10 +5950,10 @@ function refreshJournal(date){
 }
 async function acceptJournalImport(result){
  const date=(result.target||'').slice(4);if(!validPhotoDate(date))throw Error('记录日期无效，本次副本已撤回。');
- const pages=sanitizeOriginalPages(result.pages).map(p=>({...p,date,dateSource:'selected'}));
+ const pages=sanitizeOriginalPages(result.pages,JOURNAL_PHOTO_LIMIT).map(p=>({...p,date,dateSource:'selected'}));
  state.dailyPhotos=state.dailyPhotos||[];const before=state.dailyPhotos.length,oldTokens=state.completedVideoOperations;
  state.dailyPhotos.push(...pages);rememberAlbumResult(result.token);
- if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showToast(`${dateText(date)} · 已保存 ${pages.length} 张照片`);}
+ if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showToast(`${dateText(date)} · ${photoImportSummary(result,pages.length)}`);}
  else{state.dailyPhotos.splice(before);state.completedVideoOperations=oldTokens;ackAlbumResult(result.token,false);}
 }
 let browserJournalDate='';
@@ -5948,7 +5963,7 @@ function chooseJournalPhotos(date){
  stopAutoTurn();yearEngine?.cancelTurn();
  resumePhotoList=null;
  if(!$('photoViewer').hidden)closePhotoViewer();if(!$('dialogLayer').hidden)closeDialog();
- if(globalThis.AlbumMedia?.choosePhotos){busy(true,`为 ${dateText(date)} 选择照片，每批最多 20 张。`);try{AlbumMedia.choosePhotos('day:'+date);}catch{onAlbumMediaError('照片选择器无法打开');}}
+ if(globalThis.AlbumMedia?.choosePhotos){busy(true,`为 ${dateText(date)} 选择照片，每批最多 ${JOURNAL_PHOTO_LIMIT} 张。`);try{AlbumMedia.choosePhotos('day:'+date,JOURNAL_PHOTO_LIMIT);}catch{onAlbumMediaError('照片选择器无法打开');}}
  else{browserJournalDate=date;journalInput.value='';journalInput.click();}
 }
 journalInput.onchange=async()=>{
