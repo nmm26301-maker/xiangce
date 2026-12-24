@@ -11,7 +11,7 @@ const poster=id=>'https://flipyear.local/custom-media/'+id+'/poster';
   await context.addInitScript(()=>{
    window.nativeResult=null;window.requests={photos:[],pairs:[],exports:[],inspect:[],motion:[],videos:[],archives:[],ack:[],cleanup:[],reports:[]};
    window.Android={playVideo:id=>requests.videos.push(id),saveBackup:(name,json)=>requests.reports.push(JSON.parse(json))};
-   window.AlbumMedia={choosePhotos:(id,limit)=>requests.photos.push({id,limit}),pairVideo:(book,page)=>requests.pairs.push({book,page}),resultUrl:()=>nativeResult?'https://flipyear.local/album-result/'+nativeResult.token:'',finishResult:(token,keep)=>{requests.ack.push({token,keep});nativeResult=null;},saveArchive:json=>requests.archives.push(JSON.parse(json)),cleanup:ids=>{requests.cleanup.push(JSON.parse(ids));onAlbumCleanup(1);}};
+   window.AlbumMedia={chooseDistinctPhotos:(id,limit,index)=>requests.distinct={id,limit,index:JSON.parse(index)},choosePhotos:(id,limit)=>requests.photos.push({id,limit}),pairVideo:(book,page)=>requests.pairs.push({book,page}),resultUrl:()=>nativeResult?'https://flipyear.local/album-result/'+nativeResult.token:'',finishResult:(token,keep)=>{requests.ack.push({token,keep});nativeResult=null;},saveArchive:json=>requests.archives.push(JSON.parse(json)),cleanup:ids=>{requests.cleanup.push(JSON.parse(ids));onAlbumCleanup(1);}};
    window.PhotoMedia={inspectPhoto:(id,token)=>requests.inspect.push({id,token}),playMotion:id=>requests.motion.push(id),exportOriginal:(id,name,hash,bytes)=>requests.exports.push({id,name,hash,bytes}),deviceReport:()=>JSON.stringify({manufacturer:'mock-device',physicalDeviceTest:'not executed'})};
   });
   await context.route('https://flipyear.local/**',async route=>{
@@ -55,6 +55,16 @@ const poster=id=>'https://flipyear.local/custom-media/'+id+'/poster';
   assert.equal(await p.evaluate(value=>{value.version=1;try{validateBackup(value);return false;}catch{return true;}},restore),true,'Reference-only JSON never pretends to contain originals');
   await p.locator('[data-tab="settings"]').click();await p.locator('#deviceReport').click();assert.equal(await p.evaluate(()=>requests.reports.at(-1).results.physicalDeviceVerified),false);
   await p.reload();await p.waitForSelector('.year-option');await p.evaluate(()=>{state.settings.bookRenderer='curl';state.settings.customRenderer='curl';});assert.equal(await p.evaluate(id=>state.books.find(b=>b.id===id).pages[0].originalId,book),P);
+  await p.evaluate(id=>{activeId=id;$('importDistinctPhotos').click();},book);
+  assert.deepEqual(await p.evaluate(()=>requests.distinct),{id:book,limit:100,index:{[page.originalSha256]:P}});
+  const skipped=[{name:'<img src=x onerror=alert(1)>',reason:'与当前相册或本批原片重复'}];
+  await p.evaluate(async result=>{nativeResult=result;await onAlbumMediaResult();},
+   {type:'importPhotos',token:'00000000-0000-4000-8000-000000000001',target:book,pages:[],created:[],skipped});
+  assert.equal(await p.locator('#skippedPhotos strong').innerText(),skipped[0].name);
+  assert.equal(await p.locator('#skippedPhotos img').count(),0);
+  assert.equal(await p.evaluate(()=>requests.ack.at(-1).keep),false);
+  assert.equal(await p.evaluate(()=>current().pages.length),1);
+  await p.locator('#finishPhotoImport').click();
   const importOriginals=async (token,pages,unsupported)=>p.evaluate(async result=>{
    nativeResult=result;await onAlbumMediaResult();
   },{type:'importPhotos',token,target:book,pages,unsupported,created:pages.map(item=>item.originalId)});
@@ -69,6 +79,11 @@ const poster=id=>'https://flipyear.local/custom-media/'+id+'/poster';
   assert.deepEqual(originals,batch.slice(0,100).map(item=>[item.originalId,page.originalBytes,page.originalSha256]));
   await importOriginals('11111111-1111-4111-8111-111111111111',batch.slice(100),1);
   assert.match(await p.locator('#toast').innerText(),/已导入 1 张原片.*1 张格式无法预览/);
+  await p.evaluate(async result=>{nativeResult=result;await onAlbumMediaResult();},
+   {type:'importPhotos',token:'00000000-0000-4000-8000-000000000002',target:book,pages:[{...page,originalId:Q,src:poster(Q)}],created:[Q],skipped});
+  assert.equal(await p.locator('#importCounts').innerText(),'已导入 1 张，跳过 1 张。');
+  assert.equal(await p.evaluate(()=>requests.ack.at(-1).keep),true);
+  await p.locator('#finishPhotoImport').click();
   await p.evaluate(id=>{
    activeId=id;
    const savedPages=current().pages;

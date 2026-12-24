@@ -1129,6 +1129,12 @@ window.onAlbumMediaResult=async()=>{
   }
   if(result.type==='import'||result.type==='importPhotos'){
    const importingPhotos=result.type==='importPhotos';
+   if(importingPhotos&&Array.isArray(result.pages)&&!result.pages.length&&result.skipped?.length){
+    ackAlbumResult(result.token,false);
+    busy(false);
+    showPhotoImportResult(result,0);
+    return;
+   }
    if(importingPhotos&&/^day:/.test(result.target||'')){await acceptJournalImport(result);busy(false);return;}
    const book=state.books.find(b=>b.id===result.target);if(!book)throw Error('目标相册已不存在，本次副本已撤回。');
    const pages=importingPhotos?sanitizeOriginalPages(result.pages,ALBUM_PHOTO_LIMIT):sanitizeVideoPages(result.pages);
@@ -1136,7 +1142,8 @@ window.onAlbumMediaResult=async()=>{
    const oldLength=book.pages.length,oldTokens=state.completedVideoOperations,oldUpdated=book.updated;book.pages.push(...pages);book.updated=Date.now();rememberAlbumResult(result.token);
    if(await save()){
     ackAlbumResult(result.token,true);renderShelf();if(current()?.id===book.id&&!$('reader').hidden){pageIndex=oldLength;renderReader();}
-    showToast(importingPhotos?photoImportSummary(result,pages.length):`已添加 ${pages.length} 段视频，请检查拍摄日期并导出 ZIP 备份。`);
+    if(importingPhotos)showPhotoImportResult(result,pages.length);
+    else showToast(`已添加 ${pages.length} 段视频，请检查拍摄日期并导出 ZIP 备份。`);
    }
    else{book.pages.splice(oldLength);book.updated=oldUpdated;state.completedVideoOperations=oldTokens;ackAlbumResult(result.token,false);}busy(false);return;
   }
@@ -1161,6 +1168,21 @@ $('cleanupVideos').onclick=()=>{if(!globalThis.AlbumMedia?.cleanup){showToast('�
 const videoResultShelf=renderShelf;renderShelf=function(){videoResultShelf();onAlbumMediaResult();};
 if(state)onAlbumMediaResult();
 
+function showPhotoImportResult(result,count,prefix=''){
+ const skipped=result.skipped;
+ if(!Array.isArray(skipped)||!skipped.length){
+  showToast(prefix+photoImportSummary(result,count));
+  return;
+ }
+ openDialog('原片导入结果','<p id="importCounts"></p><ol id="skippedPhotos" style="overflow-wrap:anywhere;padding-left:1.6em"></ol><div class="dialog-buttons"><button class="primary" id="finishPhotoImport">完成</button></div>');
+ $('importCounts').textContent=prefix+`已导入 ${count} 张，跳过 ${skipped.length} 张。`;
+ for(const item of skipped){
+  const row=el('li');
+  row.append(el('strong',null,item.name),el('p','muted',item.reason));
+  $('skippedPhotos').append(row);
+ }
+ $('finishPhotoImport').onclick=closeDialog;
+}
 function photoImportSummary(result,count){
  const skipped=result.unsupported>0?`，另有 ${result.unsupported} 张格式无法预览，已跳过`:'';
  return `已导入 ${count} 张原片${skipped}。`;
@@ -1173,14 +1195,30 @@ function sanitizeOriginalPages(pages,limit){
  });
 }
 const compressedPhotoChooser=$('addPhoto').onclick;
-$('addPhoto').onclick=()=>{
+$('addPhoto').onclick=()=>chooseAlbumOriginals(false);
+if(globalThis.AlbumMedia?.chooseDistinctPhotos){
+ const distinctButton=el('button','secondary','导入原片并去重');
+ distinctButton.id='importDistinctPhotos';
+ distinctButton.type='button';
+ distinctButton.onclick=()=>chooseAlbumOriginals(true);
+ $('addVideo').before(distinctButton);
+}
+function chooseAlbumOriginals(skipDuplicates){
  if(!globalThis.AlbumMedia?.choosePhotos)return compressedPhotoChooser();
  const book=current();if(!book)return;
  const limit=Math.min(ALBUM_PHOTO_LIMIT,ALBUM_PAGE_LIMIT-book.pages.length);
  if(limit<=0){showToast(`这本相册已满，可新建相册继续导入。`,true);return;}
  busy(true,`请选择原片。此次最多 ${limit} 张，总大小上限 512 MB。`);
- try{AlbumMedia.choosePhotos(book.id,limit);}catch{onAlbumMediaError('原片选择器无法打开');}
-};
+ try{
+  if(skipDuplicates){
+   const originals=Object.create(null);
+   for(const page of book.pages){
+    if(hasOriginal(page)&&/^[a-f0-9]{64}$/.test(page.originalSha256))originals[page.originalSha256]=page.originalId;
+   }
+   AlbumMedia.chooseDistinctPhotos(book.id,limit,JSON.stringify(originals));
+  }else AlbumMedia.choosePhotos(book.id,limit);
+ }catch{onAlbumMediaError('原片选择器无法打开');}
+}
 
 if(globalThis.AlbumMedia?.saveEncryptedArchive&&globalThis.AlbumMedia?.restoreEncryptedArchive){
  $('exportAll').insertAdjacentHTML('afterend','<button class="secondary" id="exportEncrypted">创建加密备份</button>');
@@ -5953,7 +5991,7 @@ async function acceptJournalImport(result){
  const pages=sanitizeOriginalPages(result.pages,JOURNAL_PHOTO_LIMIT).map(p=>({...p,date,dateSource:'selected'}));
  state.dailyPhotos=state.dailyPhotos||[];const before=state.dailyPhotos.length,oldTokens=state.completedVideoOperations;
  state.dailyPhotos.push(...pages);rememberAlbumResult(result.token);
- if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showToast(`${dateText(date)} · ${photoImportSummary(result,pages.length)}`);}
+ if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showPhotoImportResult(result,pages.length,dateText(date)+' · ');}
  else{state.dailyPhotos.splice(before);state.completedVideoOperations=oldTokens;ackAlbumResult(result.token,false);}
 }
 let browserJournalDate='';

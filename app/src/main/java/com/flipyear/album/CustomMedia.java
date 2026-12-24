@@ -31,6 +31,7 @@ public final class CustomMedia {
     private String target, pairPage;
     private int pickerCode;
     private int photoLimit;
+    private String albumOriginals;
     private char[] archivePassword;
     private volatile String pendingToken;
 
@@ -54,6 +55,8 @@ public final class CustomMedia {
             target = saved.getString("albumVideoTarget"); pairPage = saved.getString("albumPairPage");
             pickerCode = saved.getInt("albumPickerCode", 0);
             photoLimit = saved.getInt("albumPhotoLimit", JOURNAL_PHOTO_LIMIT);
+            byte[] originals = saved.getByteArray("albumOriginals");
+            if (originals != null) albumOriginals = new String(originals, StandardCharsets.UTF_8);
             if (pickerCode != 0) busy.set(true);
         }
     }
@@ -61,6 +64,8 @@ public final class CustomMedia {
         out.putString("albumVideoTarget", target); out.putString("albumPairPage", pairPage);
         out.putInt("albumPickerCode", pickerCode);
         out.putInt("albumPhotoLimit", photoLimit);
+        if (pickerCode == PHOTOS && albumOriginals != null)
+            out.putByteArray("albumOriginals", albumOriginals.getBytes(StandardCharsets.UTF_8));
     }
     private File exportDraft() { return new File(activity.getFilesDir(), "album-export-draft.json"); }
     private boolean claim() { return busy.compareAndSet(false, true); }
@@ -117,8 +122,18 @@ public final class CustomMedia {
     }
 
     @JavascriptInterface public void choosePhotos(String bookId, int remainingPages) {
+        openPhotoPicker(bookId, remainingPages, null);
+    }
+
+    @JavascriptInterface public void chooseDistinctPhotos(String bookId, int remainingPages, String originals) {
+        openPhotoPicker(bookId, remainingPages, originals);
+    }
+
+    private void openPhotoPicker(String bookId, int remainingPages, String originals) {
         if (!claim()) { sink.script("window.onAlbumMediaError('请先完成当前媒体操作')"); return; }
         if (bookId == null || bookId.isEmpty() || bookId.length() > 100) { error("相册编号无效"); return; }
+        if (originals != null && originals.length() > 130000) { error("相册原片索引过大"); return; }
+        albumOriginals = originals;
         if (remainingPages < 1) { error("这本相册已满"); return; }
         target = bookId;
         photoLimit = Math.min(remainingPages, bookId.startsWith("day:") ? JOURNAL_PHOTO_LIMIT : ALBUM_PHOTO_LIMIT);
@@ -132,46 +147,104 @@ public final class CustomMedia {
         launch(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), PAIR);
     }
 
-    private void importPhotos(String book, List<Uri> sources, int limit) {
+    private PhotoBatch startBatch(String originals) throws Exception {
+        PhotoBatch batch = new PhotoBatch(originals != null, AlbumArchive.MAX_TOTAL);
+        if (originals != null) {
+            JSONObject index = new JSONObject(originals);
+            for (Iterator<String> keys = index.keys(); keys.hasNext();) {
+                String hash = keys.next();
+                String id = index.optString(hash);
+                if (AlbumArchive.photoId(id) && hash.matches("[a-f0-9]{64}"))
+                    batch.remember(hash, file(activity, id));
+            }
+        }
+        return batch;
+    }
+
+    private static final class PhotoSource {
+        String name;
+        long size = -1;
+        PhotoSource(int position) { name = "第 " + position + " 张"; }
+    }
+
+    private PhotoSource describePhoto(Uri uri, int position) {
+        PhotoSource source = new PhotoSource(position);
+        String[] columns = {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
+        try (Cursor c = activity.getContentResolver().query(uri, columns, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int nameIndex = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int sizeIndex = c.getColumnIndex(OpenableColumns.SIZE);
+                String name = nameIndex < 0 ? null : c.getString(nameIndex);
+                if (name != null && !name.isEmpty()) source.name = name.substring(0, Math.min(500, name.length()));
+                if (sizeIndex >= 0 && !c.isNull(sizeIndex)) source.size = c.getLong(sizeIndex);
+            }
+        } catch (RuntimeException ignored) { }
+        return source;
+    }
+
+    private void importPhotos(String book, List<Uri> sources, int limit, String originals) {
         List<File> created = new ArrayList<>();
         try {
-            if (book == null || sources.isEmpty() || sources.size() > limit) throw new IOException("本次请选择 1 至 " + limit + " 张原片");
-            JSONArray pages = new JSONArray();
-            long total = 0;
-            int unsupported = 0;
+            int selectionLimit = book != null && book.startsWith("day:") ? JOURNAL_PHOTO_LIMIT : ALBUM_PHOTO_LIMIT;
+            if (book == null || sources.isEmpty() || sources.size() > selectionLimit)
+                throw new IOException("本次请选择 1 至 " + selectionLimit + " 张原片");
+            PhotoBatch batch = startBatch(originals);
+            JSONArray pages = new JSONArray(), skipped = new JSONArray();
             MediaLibrary library = new MediaLibrary(activity, sink);
             for (int i = 0; i < sources.size(); i++) {
-                Uri uri = sources.get(i); if (!"content".equals(uri.getScheme())) throw new IOException("请选择系统原文件");
+                Uri uri = sources.get(i);
                 sink.script("window.onAlbumMediaProgress(" + (i + 1) + "," + sources.size() + ")");
-                String id = "local-photo-" + UUID.randomUUID(); File dest = file(activity, id);
-                if (!dest.createNewFile()) throw new IOException("无法创建原图副本"); created.add(dest);
-                OriginalBytes.Identity identity;
-                try (InputStream in = activity.getContentResolver().openInputStream(uri); FileOutputStream out = new FileOutputStream(dest)) {
-                    if (total >= AlbumArchive.MAX_TOTAL) throw new IOException("每批原片总计最多 512 MB");
-                    identity = OriginalBytes.transfer(in, out, Math.min(AlbumArchive.MAX_VIDEO, AlbumArchive.MAX_TOTAL - total));
-                    out.getFD().sync();
-                }
-                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
-                android.graphics.BitmapFactory.decodeFile(dest.getAbsolutePath(), bounds);
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outMimeType == null) {
-                    if (!dest.delete()) throw new IOException("无法清理未导入的副本");
-                    created.remove(created.size() - 1);
-                    unsupported++;
-                    continue;
-                }
-                String name = "照片";
-                try (Cursor c = activity.getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) { if (c != null && c.moveToFirst()) name = c.getString(0); }
-                catch (RuntimeException ignored) { }
-                JSONObject page = new JSONObject().put("id", UUID.randomUUID().toString()).put("kind", "photo").put("originalId", id)
-                    .put("originalBytes", identity.size).put("originalSha256", identity.checksum).put("originalMime", bounds.outMimeType)
-                    .put("width", bounds.outWidth).put("height", bounds.outHeight).put("src", posterUrl(id)).put("caption", "").put("layout", "classic")
-                    .put("filename", name == null ? "照片" : name.substring(0, Math.min(name.length(), 500))).put("date", library.selectedPhotoDate(uri, dest));
-                pages.put(page);
-                total += identity.size;
+                boolean valid = uri != null && "content".equals(uri.getScheme());
+                PhotoSource source = valid ? describePhoto(uri, i + 1) : new PhotoSource(i + 1);
+                String reason;
+                if (pages.length() >= limit) reason = "相册页数已满";
+                else if (!valid) reason = "文件地址不可用";
+                else if (batch.limit() == 0) reason = "本批已满 512 MB";
+                else reason = importPhoto(uri, source, batch, library, pages, created);
+                if (reason != null) skipped.put(new JSONObject().put("name", source.name).put("reason", reason));
             }
-            if (pages.length() == 0) throw new IOException("所选照片的格式均无法预览");
-            emit(new JSONObject().put("type", "importPhotos").put("target", book).put("pages", pages).put("unsupported", unsupported), created);
+            emit(new JSONObject().put("type", "importPhotos").put("target", book).put("pages", pages).put("skipped", skipped), created);
         } catch (Exception e) { for (File f : created) f.delete(); error("原图导入失败：" + e.getMessage()); }
+    }
+
+    private String importPhoto(Uri uri, PhotoSource source, PhotoBatch batch, MediaLibrary library,
+                               JSONArray pages, List<File> created) throws Exception {
+        String id = "local-photo-" + UUID.randomUUID();
+        File dest = file(activity, id);
+        if (!dest.createNewFile()) throw new IOException("无法创建原片副本");
+        created.add(dest);
+        boolean accepted = false;
+        try {
+            OriginalBytes.Identity identity;
+            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                identity = batch.copy(in, dest, source.size);
+            }
+            if (batch.duplicate(identity)) return "与当前相册或本批原片重复";
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(dest.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outMimeType == null)
+                return "系统无法预览此格式";
+            JSONObject page = new JSONObject().put("id", UUID.randomUUID().toString()).put("kind", "photo").put("originalId", id)
+                .put("originalBytes", identity.size).put("originalSha256", identity.checksum).put("originalMime", bounds.outMimeType)
+                .put("width", bounds.outWidth).put("height", bounds.outHeight).put("src", posterUrl(id)).put("caption", "").put("layout", "classic")
+                .put("filename", source.name).put("date", library.selectedPhotoDate(uri, dest));
+            pages.put(page);
+            batch.accept(identity);
+            accepted = true;
+            return null;
+        } catch (OriginalBytes.SizeLimitException e) {
+            return batch.limit() < AlbumArchive.MAX_VIDEO ? "超出本批剩余容量，请分批导入" : "单张超过 250 MB";
+        } catch (SecurityException e) {
+            return "无法访问，请重新授权";
+        } catch (IOException | RuntimeException e) {
+            return "读取、保存或校验失败，请检查文件和可用空间";
+        } finally {
+            if (!accepted) {
+                if (!dest.delete()) throw new IOException("无法清理未导入的副本");
+                created.remove(created.size() - 1);
+            }
+        }
     }
 
     private void verifyOriginals(JSONObject manifest, Map<String, File> files) throws Exception {
@@ -258,7 +331,9 @@ public final class CustomMedia {
             else if (data.getData() != null) sources.add(data.getData());
             final String book = target, paired = code == PAIR ? pairPage : null;
             final int limit = photoLimit;
-            if (code == PHOTOS) worker.execute(() -> importPhotos(book, sources, limit));
+            final String originals = albumOriginals;
+            albumOriginals = null;
+            if (code == PHOTOS) worker.execute(() -> importPhotos(book, sources, limit, originals));
             else worker.execute(() -> importVideos(book, sources, paired));
         } else if (data.getData() == null) { if (exporting) exportDraft().delete(); clearArchivePassword(); error("没有选择文件"); }
         else if (exporting) {

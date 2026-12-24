@@ -30,7 +30,7 @@ async function acceptJournalImport(result){
  const pages=sanitizeOriginalPages(result.pages,JOURNAL_PHOTO_LIMIT).map(p=>({...p,date,dateSource:'selected'}));
  state.dailyPhotos=state.dailyPhotos||[];const before=state.dailyPhotos.length,oldTokens=state.completedVideoOperations;
  state.dailyPhotos.push(...pages);rememberAlbumResult(result.token);
- if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showToast(`${dateText(date)} · ${photoImportSummary(result,pages.length)}`);}
+ if(await save()){ackAlbumResult(result.token,true);refreshJournal(date);showPhotoImportResult(result,pages.length,dateText(date)+' · ');}
  else{state.dailyPhotos.splice(before);state.completedVideoOperations=oldTokens;ackAlbumResult(result.token,false);}
 }
 let browserJournalDate='';

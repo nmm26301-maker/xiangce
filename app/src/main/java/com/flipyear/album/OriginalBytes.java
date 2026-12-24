@@ -5,6 +5,9 @@ import java.security.*;
 /** File identity for original photos; previews never replace these bytes. */
 final class OriginalBytes {
     private OriginalBytes() { }
+    static final class SizeLimitException extends IOException {
+        SizeLimitException() { super("原文件超过大小限制"); }
+    }
     static final class Identity {
         final long size;
         final String checksum;
@@ -22,7 +25,7 @@ final class OriginalBytes {
             byte[] block = new byte[65536]; long total = 0; int count;
             while ((count = in.read(block)) != -1) {
                 if (count == 0) { int next = in.read(); if (next == -1) break; block[0] = (byte) next; count = 1; }
-                if (count > limit - total) throw new IOException("原文件超过大小限制");
+                if (count > limit - total) throw new SizeLimitException();
                 if (out != null) out.write(block, 0, count);
                 digest.update(block, 0, count); total += count;
             }

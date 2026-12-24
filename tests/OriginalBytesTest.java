@@ -48,6 +48,35 @@ public final class OriginalBytesTest {
         };
         OriginalBytes.transfer(zeroRead, null, source.length).require(written.size, written.checksum);
         check(true, "Zero-length provider read progresses without spinning");
+        File original = File.createTempFile("original", ".jpg");
+        File scratch = File.createTempFile("import", ".jpg");
+        try {
+            PhotoBatch batch = new PhotoBatch(true, source.length + 5L);
+            OriginalBytes.Identity first = batch.copy(new ByteArrayInputStream(source), original, source.length);
+            check(Arrays.equals(source, java.nio.file.Files.readAllBytes(original.toPath())), "Import preserves original bytes");
+            check(!batch.duplicate(first), "First occurrence");
+            batch.accept(first);
+            check(batch.duplicate(first), "Same batch duplicate");
+            rejects(() -> batch.copy(new ByteArrayInputStream(source), scratch, -1), "Unknown length exceeds remaining space");
+            rejects(() -> batch.copy(new ByteArrayInputStream(new byte[2]), scratch, 4), "Short provider read");
+            check(batch.limit() == 5, "Skipped items consume no budget");
+            batch.accept(batch.copy(new ByteArrayInputStream(new byte[5]), scratch, -1));
+            check(batch.limit() == 0, "Smaller file fits after failures");
+            PhotoBatch next = new PhotoBatch(true, source.length);
+            next.remember(first.checksum, original);
+            check(next.duplicate(first), "Same album duplicate");
+            check(!new PhotoBatch(true, source.length).duplicate(first), "Other album independent");
+            PhotoBatch manual = new PhotoBatch(false, source.length);
+            manual.accept(first);
+            check(!manual.duplicate(first), "Ordinary import permits duplicates");
+            java.nio.file.Files.write(original.toPath(), damaged);
+            PhotoBatch repair = new PhotoBatch(true, source.length);
+            repair.remember(first.checksum, original);
+            check(!repair.duplicate(first), "Damaged old copy cannot suppress reimport");
+        } finally {
+            original.delete();
+            scratch.delete();
+        }
         System.out.println("PASS OriginalBytes export/readback: " + checks + " assertions; real binary identity, corruption, truncation, size limits and provider failures.");
     }
 }
