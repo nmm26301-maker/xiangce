@@ -55,8 +55,12 @@ def main():
                     prediction=F.conv2d(prediction,kernel,bias,padding=1)
                     if i<11:prediction=F.relu(prediction)
                 expected=F.pixel_shuffle(prediction,2).numpy()[0]
+            # ncnn.Mat(array) borrows the NumPy buffer; keep it alive for extraction.
+            packed_array=np.ascontiguousarray(packed.numpy()[0]).copy()
+            packed_mat=ncnn.Mat(packed_array).clone()
+            assert np.array_equal(np.array(packed_mat),packed_array)
             with net.create_extractor() as ex:
-                assert ex.input("data",ncnn.Mat(packed.numpy()[0].copy()))==0
+                assert ex.input("data",packed_mat)==0
                 ret,output=ex.extract("output");assert ret==0
                 actual=np.array(output).copy()
             assert actual.shape==expected.shape

@@ -51,15 +51,23 @@ public final class AiSmoke extends Instrumentation {
                 android.util.Log.i("FlipYearAiSmoke","FFDNet MSE "+before+" -> "+after);
                 require(Arrays.equals(pixels(input),noisy),"source mutated");
             }finally{denoise.bitmap.recycle();}
-            Bitmap small=Bitmap.createBitmap(13,11,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
+            Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){
                     Upscaler.Result r=sdk.enhance(small,new Upscaler.Options(model,Upscaler.Backend.CPU,2,32,2,100000),null);
                     try{
-                        require(r.bitmap.getWidth()==26&&r.bitmap.getHeight()==22,"upscale dimensions "+model);
+                        require(r.bitmap.getWidth()==64&&r.bitmap.getHeight()==64,"upscale dimensions "+model);
                         require(r.model==model&&r.backend==Upscaler.Backend.CPU,"result identity");
                     }finally{r.bitmap.recycle();}
                 }
+                Bitmap transparent=Bitmap.createBitmap(9,7,Bitmap.Config.ARGB_8888);
+                transparent.eraseColor(0x808a6245);
+                int sourceAlpha=transparent.getPixel(0,0)>>>24;
+                try{
+                    Upscaler.Result r=sdk.enhance(transparent,new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,10),null);
+                    try{require((r.bitmap.getPixel(0,0)>>>24)==sourceAlpha,"alpha preservation");}
+                    finally{r.bitmap.recycle();}
+                }finally{transparent.recycle();}
                 try{
                     sdk.enhance(small,new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000),(done,total,backend)->{throw new CancellationException();});
                     throw new AssertionError("cancellation not propagated");
