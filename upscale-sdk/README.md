@@ -1,10 +1,11 @@
-# FlipYear Upscale Android SDK 1.0.0
+# FlipYear Upscale Android SDK 1.1.0
 
 独立的 Android AAR 图片超分辨率开发库。真实使用 Real-ESRGAN 模型，不调用任何付费接口，运行时不需要网络权限。可接入 FlipYear 或其他 Android 原生应用。
 
-## 首版范围
+## 1.1 版本范围
 
 - 内置 Real-ESRGAN x4plus（普通照片）和 x4plus-anime（动漫与插画）。
+- 新增官方 Real-ESRGAN general-x4v3 快速通用模型和 general-wdn-x4v3 弱降噪模型。构建时将官方 SRVGG 权重转成 NCNN，并逐模型与 PyTorch 输出进行数值一致性检验。
 - 4 倍原生神经网络超分；1 倍修复及 2 倍输出由同一个 4 倍模型的结果按面积平均缩小，不是独立模型。
 - NCNN 推理，自动优先 Vulkan GPU，初始化或推理失败后完整重跑 CPU；可显式选 CPU。
 - 分块（24 像素边缘上下文）、后台队列、进度回调、取消、像素与内存限制。
@@ -14,10 +15,10 @@
 
 ## 接入
 
-把 `FlipYear-Upscale-SDK-1.0.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
+把 `FlipYear-Upscale-SDK-1.1.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
 
 ```groovy
-implementation files('libs/FlipYear-Upscale-SDK-1.0.0.aar')
+implementation files('libs/FlipYear-Upscale-SDK-1.1.0.aar')
 ```
 
 独立 AAR 不要求宿主额外依赖、联网权限或云端 API。宿主 minSdk 必须至少 26。若宿主设置了 abiFilters，请包含实际目标 ABI。不要将同一个 SDK 重复引用。
@@ -52,9 +53,9 @@ new Upscaler.Options(
 ```
 缩放倍率 1、2、4；tile 32~160；CPU 线程 1~8；最大结果像素 1~64,000,000。实际内存保护可能进一步限制输出。CPU 推理较慢，大照片应优先 1 倍修复/2 倍或降低待处理尺寸。透明通道按原图最近邻保留；RGB 神经网络输出按 sRGB 解释。批量处理按顺序提交，单次最多 8 个等待任务，宿主应逐张释放输出 Bitmap。
 
-## FlipYear 接入建议
+## FlipYear 2.16.0 实际接入
 
-照片详情页新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；显示模型、倍率、进度、处理前后预览和取消按钮。用户确认后将结果以新文件导入图库，建立独立照片记录，保留原片、原有时间线、备份、收藏、搜索和既有元数据。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
+相册照片详情页已新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；可选择模型、倍率、原始或省内存输入，处理方式，显示进度和取消按钮。用户确认后可另存至同一本相册（独立记录）或手机相册；原片及现有记录保留。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
 
 ### FlipYear 现有自定义 APK 构建链
 
@@ -66,14 +67,17 @@ new Upscaler.Options(
 4. 将各 ABI 的 jni/<abi>/libflipyear_upscale.so 放入 APK 的 lib/<abi>/ 下，使用不压缩方式、16KB 对齐后签名。
 5. 继续使用原 FlipYear 签名、包名及版本管理方式；不要改动原片文件或原有数据库记录。
 
-上述是集成步骤，AAR 自身不包含或修改现有相册页面。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
+上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.0 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
 
 ## 可复现构建
 
 环境：JDK 17、Gradle 8.9、Android SDK 35、NDK 27.2.12479018、CMake 3.22.1。
 
 ```sh
+python3 -m pip install numpy==1.26.4 ncnn==1.0.20240410
+python3 -m pip install torch==2.5.1+cpu --index-url https://download.pytorch.org/whl/cpu
 python3 tools/fetch-dependencies.py
+python3 tools/convert-general.py
 gradle :library:assembleRelease
 python3 tools/verify-aar.py library/build/outputs/aar/library-release.aar
 ```

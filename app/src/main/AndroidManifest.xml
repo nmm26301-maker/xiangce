@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.flipyear.album" android:versionCode="31" android:versionName="2.15.7">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.flipyear.album" android:versionCode="32" android:versionName="2.16.0">
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
@@ -8,6 +8,7 @@
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <activity android:name=".AiUpscaleActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" android:label="AI 图片高清化"/>
         <activity android:name=".VideoPlayerActivity" android:exported="false" android:theme="@style/WidgetTheme" android:configChanges="orientation|screenSize|keyboardHidden" android:label="FlipYear 视频"/>
         <activity android:name=".WidgetConfigActivity" android:exported="true" android:theme="@style/WidgetTheme" android:label="@string/widget_label">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter>

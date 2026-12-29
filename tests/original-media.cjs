@@ -28,6 +28,13 @@ const poster=id=>'https://flipyear.local/custom-media/'+id+'/poster';
   await p.locator('.photo-leaf:visible .page-image').tap();await p.waitForSelector('#photoViewer:not([hidden])');
   assert.equal(await p.locator('#fullPhoto').getAttribute('src'),poster(P)+'?size=full');assert.equal(await p.locator('#saveOriginal').isVisible(),true);
   assert.equal(await p.locator('#enhanceOriginal').count(),0);
+  await p.evaluate(()=>{window.requests.ai=[];window.AiUpscale={open:(id,target,date,name,hash,bytes)=>requests.ai.push({id,target,date,name,hash,bytes})};});
+  await p.addScriptTag({content:fs.readFileSync(path.join(root,'app/src/main/assets/ai-upscale.js'),'utf8')});
+  assert.equal(await p.locator('#enhanceOriginal').isVisible(),true);
+  await p.locator('#enhanceOriginal').click();
+  assert.deepEqual(await p.evaluate(()=>requests.ai),[{id:P,target:book,date:'2024-09-01',name:page.filename,hash:page.originalSha256,bytes:page.originalBytes}]);
+  assert.equal(await p.evaluate(()=>current().pages.length),1,'AI launching never changes the original');
+
   const token=await p.evaluate(()=>motionToken);await p.evaluate(()=>onPhotoMotion('stale',true,'wrong photo'));assert.equal(await p.locator('#playMotion').isHidden(),true);
   await p.evaluate(token=>onPhotoMotion(token,true,'JPEG 实况照片'),token);await p.locator('#playMotion').click();assert.deepEqual(await p.evaluate(()=>requests.motion),[P]);
   await p.locator('#saveOriginal').click();const request=await p.evaluate(()=>requests.exports.at(-1));assert.deepEqual(request,{id:P,name:page.filename,hash:page.originalSha256,bytes:page.originalBytes});await p.evaluate(()=>onOriginalMessage('已取消原文件保存'));

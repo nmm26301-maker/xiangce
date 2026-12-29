@@ -308,6 +308,51 @@ public final class CustomMedia {
         }
     }
 
+    boolean aiMediaBusy() { return busy.get(); }
+
+    /** Commit an AI-created PNG through the same recoverable media transaction as original import. */
+    void importEnhanced(String token, String book, String date, String name) {
+        final File staged;
+        try { staged = AiUpscaleActivity.staged(activity, token); }
+        catch (IOException e) { notifyOwner("window.onAlbumMediaError?.('高清副本编号无效')"); return; }
+        if (book == null || book.isEmpty() || book.length() > 100 || !staged.isFile()) {
+            staged.delete(); notifyOwner("window.onAlbumMediaError?.('高清副本或目标相册不可用')"); return;
+        }
+        if (!claim()) { staged.delete(); notifyOwner("window.onAlbumMediaError?.('请先完成其他媒体任务，再处理高清照片')"); return; }
+        worker.execute(() -> {
+            List<File> created = new ArrayList<>();
+            try {
+                String id = "local-photo-" + UUID.randomUUID();
+                File dest = file(activity, id);
+                if (!dest.createNewFile()) throw new IOException("独立副本创建失败");
+                created.add(dest);
+                OriginalBytes.Identity identity;
+                try (InputStream in = new FileInputStream(staged); FileOutputStream out = new FileOutputStream(dest)) {
+                    identity = OriginalBytes.transfer(in, out, AlbumArchive.MAX_VIDEO); out.getFD().sync();
+                }
+                OriginalBytes.verify(dest, identity.size, identity.checksum);
+                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(dest.getAbsolutePath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || !"image/png".equals(bounds.outMimeType))
+                    throw new IOException("高清副本不是可用 PNG");
+                String filename = name == null || name.isEmpty() ? "FlipYear_AI.png" : name.substring(0, Math.min(200, name.length()));
+                String selectedDate = date != null && date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") ? date : "";
+                JSONObject page = new JSONObject().put("id", UUID.randomUUID().toString()).put("kind", "photo")
+                    .put("originalId", id).put("originalBytes", identity.size).put("originalSha256", identity.checksum)
+                    .put("originalMime", "image/png").put("width", bounds.outWidth).put("height", bounds.outHeight)
+                    .put("src", posterUrl(id)).put("caption", "").put("layout", "classic").put("filename", filename).put("date", selectedDate);
+                JSONObject payload = new JSONObject().put("type", "importPhotos").put("target", book)
+                    .put("pages", new JSONArray().put(page)).put("selected", 1).put("processed", 1)
+                    .put("savedBefore", 0).put("more", false).put("skipped", new JSONArray());
+                emit(payload, created);
+            } catch (Exception | OutOfMemoryError e) {
+                for (File f : created) f.delete();
+                error("高清副本未能导入：" + e.getMessage());
+            } finally { staged.delete(); }
+        });
+    }
+
     private void verifyOriginals(JSONObject manifest, Map<String, File> files) throws Exception {
         JSONArray books = manifest.getJSONArray("books"); Map<String, String> checked = new HashMap<>();
         for (int b = 0; b < books.length(); b++) {

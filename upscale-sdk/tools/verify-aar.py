@@ -9,12 +9,14 @@ with zipfile.ZipFile(p) as z:
     models=set()
     for abi in ("arm64-v8a","armeabi-v7a","x86_64"):
         n=f"jni/{abi}/libflipyear_upscale.so";required.add(n);native.add(n)
-    for model in ("realesrgan-x4plus","realesrgan-x4plus-anime"):
+    for model in ("realesrgan-x4plus","realesrgan-x4plus-anime","realesr-general-x4v3","realesr-general-wdn-x4v3"):
         for ext in ("param","bin"):
             n=f"assets/flipyear-upscale/models/{model}.{ext}";required.add(n);models.add(n)
     missing=required-names
     if missing:raise SystemExit(f"Missing AAR entries: {sorted(missing)}")
     manifest=json.loads(z.read("assets/flipyear-upscale/provenance.json"))
+    assert len(manifest.get("converted_models",{}))==2
+    assert all(m["maxAbsError"]<0.004 for m in manifest["converted_models"].values())
     for n in models:
         data=z.read(n)
         expected=manifest["models"]["files"][Path(n).name]

@@ -16,7 +16,8 @@ import java.util.concurrent.TimeUnit;
 /** Offline Real-ESRGAN, with no network access or changes to the original. */
 public final class Upscaler implements AutoCloseable {
     public enum Model {
-        PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime");
+        PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
+        FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -39,6 +40,8 @@ public final class Upscaler implements AutoCloseable {
         }
         public static Options photo2x() { return new Options(Model.PHOTO, Backend.AUTO, 2, 64, 4, 32_000_000); }
         public static Options photo4x() { return new Options(Model.PHOTO, Backend.AUTO, 4, 64, 4, 32_000_000); }
+        public static Options fast2x() { return new Options(Model.FAST_PHOTO, Backend.AUTO, 2, 80, 4, 32_000_000); }
+        public static Options gentle1x() { return new Options(Model.GENTLE_PHOTO, Backend.AUTO, 1, 80, 4, 32_000_000); }
         public static Options anime4x() { return new Options(Model.ANIME, Backend.AUTO, 4, 96, 4, 32_000_000); }
     }
     /** Owns a newly allocated bitmap. Caller must release it when no longer needed. */
@@ -111,7 +114,7 @@ public final class Upscaler implements AutoCloseable {
     private Result run(Bitmap input, Options options, Backend backend, Progress progress) throws UpscaleException {
         final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
         final int tile = backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize;
-        final int padding = 24;
+        final int padding = options.model == Model.FAST_PHOTO || options.model == Model.GENTLE_PHOTO ? 36 : 24;
         final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
         long handle = NativeBridge.open(assets, options.model.asset, backend == Backend.VULKAN, options.threads);
         if (handle == 0L) throw new UpscaleException("Failed to initialize " + backend + " / " + options.model);

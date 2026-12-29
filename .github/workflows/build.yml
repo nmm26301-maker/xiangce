@@ -1,7 +1,7 @@
 name: Build and test FlipYear
 on:
   push:
-    branches: [main, "codex/**"]
+    branches: [main, "codex/**", "integration/**"]
     tags: ["v[0-9]*"]
     paths-ignore:
       - "releases/**"
@@ -34,6 +34,7 @@ jobs:
           node --check app/src/main/assets/yearbook.js
           node --check app/src/main/assets/photo-viewer.js
           node --check app/src/main/assets/original-media.js
+          node --check app/src/main/assets/ai-upscale.js
           node --check app/src/main/assets/webgl-yearbook.js
           node --check app/src/main/assets/photo-detail.js
           node --check app/src/main/assets/reader-fullscreen.js
@@ -69,13 +70,23 @@ jobs:
 
   package:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install model-conversion tools
+        run: |
+          python -m pip install numpy==1.26.4 ncnn==1.0.20240410
+          python -m pip install torch==2.5.1+cpu --index-url https://download.pytorch.org/whl/cpu
       - name: Install Android SDK components
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -83,7 +94,28 @@ jobs:
           manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
           test -x "$manager"
           yes | "$manager" --licenses >/dev/null || true
-          "$manager" "platforms;android-35" "build-tools;35.0.0"
+          "$manager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Fetch and verify official models
+        working-directory: upscale-sdk
+        run: |
+          python tools/fetch-dependencies.py
+          python tools/convert-general.py
+      - name: Build and verify independent AAR
+        working-directory: upscale-sdk
+        run: |
+          gradle --no-daemon :library:assembleRelease
+          mkdir -p dist
+          cp library/build/outputs/aar/library-release.aar dist/FlipYear-Upscale-SDK-1.1.0.aar
+          python tools/verify-aar.py dist/FlipYear-Upscale-SDK-1.1.0.aar
+          cp README.md dist/README.md
+          (cd dist && sha256sum FlipYear-Upscale-SDK-1.1.0.aar > SHA256SUMS)
+      - name: Upload independent AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlipYear-Upscale-SDK-1.1.0
+          path: upscale-sdk/dist/
+          if-no-files-found: error
+          retention-days: 30
       - name: Resolve APK version
         run: |
           version=$(python3 -c "import xml.etree.ElementTree as e; print(e.parse('app/src/main/AndroidManifest.xml').getroot().attrib['{http://schemas.android.com/apk/res/android}versionName'])")
@@ -95,6 +127,8 @@ jobs:
             exit 1
           fi
           bash build-android.sh
+          python3 upscale-sdk/tools/verify-apk.py "FlipYear-v$FLIPYEAR_VERSION.apk" upscale-sdk/dist/FlipYear-Upscale-SDK-1.1.0.aar
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "FlipYear-v$FLIPYEAR_VERSION.apk"
       - name: Upload verified development APK
         uses: actions/upload-artifact@v4
         with:

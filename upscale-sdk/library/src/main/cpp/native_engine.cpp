@@ -35,7 +35,8 @@ Java_com_flipyear_upscale_NativeBridge_open(JNIEnv* env, jclass, jobject manager
         UtfChars name(env, model);
         if (!assets || !name.ptr) return 0;
         std::string base(name.ptr);
-        if (base != "realesrgan-x4plus" && base != "realesrgan-x4plus-anime") return 0;
+        if (base != "realesrgan-x4plus" && base != "realesrgan-x4plus-anime" &&
+            base != "realesr-general-x4v3" && base != "realesr-general-wdn-x4v3") return 0;
         auto engine = std::make_unique<Engine>();
         auto& net = engine->net;
         net.opt.num_threads = std::clamp((int)threads, 1, 8);

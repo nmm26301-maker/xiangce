@@ -1,0 +1,347 @@
+package com.flipyear.album;
+
+import android.app.Activity;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.*;
+import com.flipyear.upscale.Upscaler;
+import java.io.*;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Local AI photo editor. Never writes to the input URI. */
+public final class AiUpscaleActivity extends Activity {
+    static final int REQUEST=222;
+    static final String SOURCE="source", BOOK="book", DATE="date", NAME="name", HASH="hash", BYTES="bytes", TOKEN="token";
+    private static final int EXPORT=323;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor(r->new Thread(r,"FlipYear-AI"));
+    private volatile Thread activeThread;
+    private volatile boolean cancel, destroyed;
+    private boolean working, saving, loaded, showingResult;
+    private Uri source;
+    private String sourceId, target, date, name, hash;
+    private long expectedBytes;
+    private int width,height;
+    private TextView status, dimensions, previewLabel;
+    private Spinner model, scale, sourceMode, backend;
+    private Button start, stop, compare, saveAlbum, savePhone;
+    private ImageView image;
+    private ProgressBar progress;
+    private Bitmap beforePreview, afterPreview;
+    private Upscaler.Result result;
+    private File exportFile;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        sourceId=getIntent().getStringExtra(SOURCE); target=safe(getIntent().getStringExtra(BOOK));
+        date=safe(getIntent().getStringExtra(DATE)); name=safe(getIntent().getStringExtra(NAME));
+        hash=safe(getIntent().getStringExtra(HASH)); expectedBytes=getIntent().getLongExtra(BYTES,0);
+        if(target.length()>100)target="";
+        getWindow().setStatusBarColor(0xfff7f5ef);
+        getWindow().setNavigationBarColor(0xfff7f5ef);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        buildUi();
+        try { source=OriginalMedia.photoUri(this,sourceId); }
+        catch(Exception e){ status.setText(e.getMessage()); return; }
+        loadSource();
+    }
+
+    private static String safe(String value){return value==null?"":value;}
+    private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+    private TextView text(String value,int sp){
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(sp);t.setTextColor(0xff24362e);return t;
+    }
+    private Button button(String label){Button b=new Button(this);b.setText(label);b.setAllCaps(false);return b;}
+    private void addField(LinearLayout root,String title,Spinner selector,String[] items){
+        TextView t=text(title,13);t.setPadding(0,dp(12),0,dp(2));root.addView(t);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,items);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);selector.setAdapter(adapter);
+        root.addView(selector,new LinearLayout.LayoutParams(-1,dp(48)));
+        selector.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> p,View v,int pos,long id){updateEstimate();}
+            @Override public void onNothingSelected(AdapterView<?> p){}
+        });
+    }
+    private void buildUi(){
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(18),dp(12),dp(18),dp(22));root.setBackgroundColor(0xfff7f5ef);
+        LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
+        Button back=button("返回");back.setOnClickListener(v->onBackPressed());heading.addView(back,new LinearLayout.LayoutParams(dp(66),dp(48)));
+        TextView title=text("AI 图片高清化",22);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(dp(8),0,0,0);heading.addView(title);
+        root.addView(heading);
+        TextView note=text("本地处理 · 无需会员 · 原片不会被替换",13);root.addView(note);
+        dimensions=text("正在读取尺寸…",14);dimensions.setPadding(0,dp(10),0,dp(8));root.addView(dimensions);
+        previewLabel=text("原图预览",14);root.addView(previewLabel);
+        image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffe7e7e0);
+        root.addView(image,new LinearLayout.LayoutParams(-1,dp(285)));
+        compare=button("查看高清图");compare.setEnabled(false);compare.setOnClickListener(v->{if(afterPreview==null)return;showingResult=!showingResult;refreshPreview();});root.addView(compare);
+        model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
+        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画"});
+        addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍"});
+        addField(root,"处理输入",sourceMode,new String[]{"原始像素（优先）","省内存模式（长边最多 1600 像素）"});
+        addField(root,"推理方式",backend,new String[]{"自动 · GPU 优先，失败后 CPU","CPU（兼容模式）"});
+        status=text("准备中",14);status.setPadding(0,dp(12),0,dp(8));root.addView(status);
+        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setVisibility(View.GONE);
+        root.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
+        LinearLayout controls=new LinearLayout(this);
+        start=button("开始高清化");start.setEnabled(false);start.setOnClickListener(v->process());
+        stop=button("停止");stop.setEnabled(false);stop.setOnClickListener(v->requestStop());
+        controls.addView(start,new LinearLayout.LayoutParams(0,dp(52),2));controls.addView(stop,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(controls);
+        saveAlbum=button(target.isEmpty()?"保存至 FlipYear 相册（当前无目标）":"保存为相册新照片");
+        saveAlbum.setEnabled(false);saveAlbum.setOnClickListener(v->saveToAlbum());root.addView(saveAlbum);
+        savePhone=button("另存 PNG 到手机");savePhone.setEnabled(false);savePhone.setOnClickListener(v->saveToPhone());root.addView(savePhone);
+        TextView footer=text("AI 会推测缺失纹理。动态照片仅生成静态副本。用于文物和证据图片时请保留原始文件。",12);footer.setPadding(0,dp(8),0,0);root.addView(footer);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(root);setContentView(scroll);
+    }
+
+    private void loadSource(){
+        worker.execute(()->{
+            Bitmap preview=null;
+            try {
+                if(AlbumArchive.photoId(sourceId)&&expectedBytes>0&&!hash.isEmpty()) OriginalBytes.verify(CustomMedia.file(this,sourceId),expectedBytes,hash);
+                BitmapFactory.Options bounds=bounds();
+                int orientation=orientation();
+                boolean swap=orientation>=5&&orientation<=8;
+                final int w=swap?bounds.outHeight:bounds.outWidth,h=swap?bounds.outWidth:bounds.outHeight;
+                preview=PhotoDecoder.decode(getContentResolver(),source,1000);
+                final Bitmap ready=preview;preview=null;
+                runOnUiThread(()->{if(destroyed){ready.recycle();return;}width=w;height=h;beforePreview=ready;loaded=true;status.setText("可以开始处理。");refreshPreview();updateEstimate();updateControls();});
+            } catch(Exception | OutOfMemoryError e){runOnUiThread(()->{if(!destroyed)status.setText("无法读取原照片："+message(e));});}
+            finally{if(preview!=null)preview.recycle();}
+        });
+    }
+    private BitmapFactory.Options bounds() throws IOException{
+        BitmapFactory.Options b=new BitmapFactory.Options();b.inJustDecodeBounds=true;
+        try(InputStream in=getContentResolver().openInputStream(source)){BitmapFactory.decodeStream(in,null,b);}
+        if(b.outWidth<=0||b.outHeight<=0)throw new IOException("原文件尺寸不可用");
+        return b;
+    }
+    private int orientation(){
+        try(InputStream in=getContentResolver().openInputStream(source)){return new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);}
+        catch(Exception e){return ExifInterface.ORIENTATION_NORMAL;}
+    }
+    private int selectedScale(){int i=scale==null?0:scale.getSelectedItemPosition();return i==2?4:i==1?2:1;}
+    private boolean adapted(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==1;}
+    private void updateEstimate(){
+        if(!loaded||dimensions==null||scale==null||sourceMode==null)return;
+        int factor=selectedScale();double ratio=adapted()?Math.min(1d,1600d/Math.max(width,height)):1d;
+        long iw=Math.max(1,Math.round(width*ratio)),ih=Math.max(1,Math.round(height*ratio)),ow=iw*factor,oh=ih*factor;
+        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(ow*oh>32_000_000L?"（超过首版安全上限，请降低倍率）":""));
+    }
+    private Bitmap decodeFull(int factor) throws IOException{
+        BitmapFactory.Options b=bounds();
+        long pixels=(long)b.outWidth*b.outHeight;
+        long outputPixels=pixels*factor*factor;
+        long available=Runtime.getRuntime().maxMemory()-(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory());
+        if(outputPixels>32_000_000L||((pixels*8+outputPixels*4+16L*1024*1024)>available*3/4))
+            throw new IOException("原始尺寸超出安全内存预算，请选择较小倍率或省内存模式");
+        b.inJustDecodeBounds=false;b.inPreferredConfig=Bitmap.Config.ARGB_8888;b.inScaled=false;
+        Bitmap bitmap;
+        try(InputStream in=getContentResolver().openInputStream(source)){bitmap=BitmapFactory.decodeStream(in,null,b);}
+        if(bitmap==null)throw new IOException("无法解码原照片");
+        try{
+            Matrix m=new Matrix();
+            switch(orientation()){
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:m.setScale(-1,1);break;
+                case ExifInterface.ORIENTATION_ROTATE_180:m.setRotate(180);break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:m.setScale(1,-1);break;
+                case ExifInterface.ORIENTATION_TRANSPOSE:m.setRotate(90);m.postScale(-1,1);break;
+                case ExifInterface.ORIENTATION_ROTATE_90:m.setRotate(90);break;
+                case ExifInterface.ORIENTATION_TRANSVERSE:m.setRotate(270);m.postScale(-1,1);break;
+                case ExifInterface.ORIENTATION_ROTATE_270:m.setRotate(270);break;
+            }
+            if(!m.isIdentity()){
+                Bitmap next=Bitmap.createBitmap(bitmap,0,0,bitmap.getWidth(),bitmap.getHeight(),m,true);
+                if(next!=bitmap)bitmap.recycle();bitmap=next;
+            }
+            return bitmap;
+        }catch(RuntimeException|OutOfMemoryError e){bitmap.recycle();throw e;}
+    }
+    private Upscaler.Model selectedModel(){
+        switch(model.getSelectedItemPosition()){
+            case 1:return Upscaler.Model.GENTLE_PHOTO;
+            case 2:return Upscaler.Model.PHOTO;
+            case 3:return Upscaler.Model.ANIME;
+            default:return Upscaler.Model.FAST_PHOTO;
+        }
+    }
+    private void process(){
+        if(!loaded||working||saving)return;
+        final int factor=selectedScale();final boolean reduced=adapted();
+        final Upscaler.Model selected=selectedModel();
+        final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
+        clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
+        status.setText("正在读取处理输入…");updateControls();
+        worker.execute(()->{
+            Bitmap input=null,preview=null;Upscaler.Result enhanced=null;
+            activeThread=Thread.currentThread();
+            try{
+                if(cancel)throw new CancellationException();
+                input=reduced?PhotoDecoder.decode(getContentResolver(),source,1600):decodeFull(factor);
+                if(cancel)throw new CancellationException();
+                try(Upscaler sdk=new Upscaler(this)){
+                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L),(done,total,actual)->{
+                        if(cancel)throw new CancellationException();
+                        if(done==0||done==total||done%4==0)runOnUiThread(()->{
+                            if(destroyed||!working)return;
+                            progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
+                            status.setText((actual==Upscaler.Backend.VULKAN?"GPU":"CPU")+" 正在处理 "+done+" / "+total+" 个区块");
+                        });
+                    });
+                }
+                if(cancel)throw new CancellationException();
+                preview=preview(enhanced.bitmap);
+                final Upscaler.Result ready=enhanced;final Bitmap visual=preview;enhanced=null;preview=null;
+                runOnUiThread(()->{
+                    if(destroyed||cancel){if(visual!=ready.bitmap)visual.recycle();ready.bitmap.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
+                    result=ready;afterPreview=visual;showingResult=true;refreshPreview();
+                    finishWork("处理完成 · "+ready.bitmap.getWidth()+" × "+ready.bitmap.getHeight()+" · "+(ready.backend==Upscaler.Backend.VULKAN?"GPU":"CPU")+"。请确认画面后另存。");
+                });
+            }catch(CancellationException e){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
+            catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("处理未完成："+message(e));});}
+            finally{activeThread=null;Thread.interrupted();if(input!=null)input.recycle();if(preview!=null&&(enhanced==null||preview!=enhanced.bitmap))preview.recycle();if(enhanced!=null)enhanced.bitmap.recycle();}
+        });
+    }
+    private static Bitmap preview(Bitmap input){
+        float ratio=Math.min(1f,1000f/Math.max(input.getWidth(),input.getHeight()));
+        return ratio==1f?input:Bitmap.createScaledBitmap(input,Math.max(1,Math.round(input.getWidth()*ratio)),Math.max(1,Math.round(input.getHeight()*ratio)),true);
+    }
+    private void requestStop(){cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，当前区块结束后生效…");}
+    private void finishWork(String msg){working=false;progress.setVisibility(View.GONE);status.setText(msg);updateControls();}
+    private static String message(Throwable e){String s=e.getMessage();return s==null?e.getClass().getSimpleName():s;}
+    private void updateControls(){
+        boolean idle=loaded&&!working&&!saving;
+        start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
+        compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&result!=null&&!target.isEmpty());savePhone.setEnabled(idle&&result!=null);
+    }
+    private void refreshPreview(){
+        image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);
+        previewLabel.setText(showingResult&&afterPreview!=null?"高清图预览":"原图预览");
+        compare.setText(showingResult?"查看原图":"查看高清图");
+    }
+    private void clearResult(){
+        image.setImageBitmap(beforePreview);showingResult=false;
+        if(afterPreview!=null&&(result==null||afterPreview!=result.bitmap))afterPreview.recycle();afterPreview=null;
+        if(result!=null)result.bitmap.recycle();result=null;refreshPreview();
+    }
+
+    private String outputName(){
+        String stem=name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_");
+        int dot=stem.lastIndexOf('.');if(dot>0)stem=stem.substring(0,dot);
+        if(stem.length()>80)stem=stem.substring(0,80);
+        return (stem.isEmpty()?"FlipYear":stem)+"_AI_"+result.scale+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+".png";
+    }
+    static File staged(Activity owner,String token) throws IOException{
+        if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))throw new IOException("高清副本编号无效");
+        File dir=new File(owner.getCacheDir(),"ai-upscale-results");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法创建高清副本目录");
+        return new File(dir,token+".png");
+    }
+    private File writeStaged(Upscaler.Result r,String token)throws IOException{
+        File file=staged(this,token);
+        try{
+            if(!file.createNewFile())throw new IOException("高清副本重复");
+            try(FileOutputStream out=new FileOutputStream(file)){r.writePng(out);out.getFD().sync();}
+            if(file.length()<=0||file.length()>AlbumArchive.MAX_VIDEO)throw new IOException("高清 PNG 文件超出安全容量");
+            return file;
+        }catch(IOException|RuntimeException|OutOfMemoryError e){file.delete();throw e;}
+    }
+    private void saveToAlbum(){
+        if(result==null||saving||working||target.isEmpty())return;
+        final Upscaler.Result r=result;final String title=outputName();saving=true;updateControls();status.setText("正在生成独立 PNG 副本…");
+        worker.execute(()->{
+            String token=UUID.randomUUID().toString();File f=null;
+            try{
+                f=writeStaged(r,token);final File saved=f;f=null;
+                runOnUiThread(()->{
+                    if(destroyed){saved.delete();return;}
+                    setResult(RESULT_OK,new Intent().putExtra(TOKEN,token).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,title));
+                    finish();
+                });
+            }catch(Exception|OutOfMemoryError e){runOnUiThread(()->{if(!destroyed){saving=false;status.setText("未保存："+message(e));updateControls();}});}
+            finally{if(f!=null)f.delete();}
+        });
+    }
+    private void saveToPhone(){
+        if(result==null||saving||working)return;
+        final Upscaler.Result r=result;final String title=outputName();saving=true;updateControls();status.setText("正在生成独立 PNG 副本…");
+        worker.execute(()->{
+            File f=null;Uri destination=null;
+            try{
+                f=writeStaged(r,UUID.randomUUID().toString());
+                if(Build.VERSION.SDK_INT>=29){
+                    ContentValues values=new ContentValues();values.put(MediaStore.Images.Media.DISPLAY_NAME,title);
+                    values.put(MediaStore.Images.Media.MIME_TYPE,"image/png");values.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/FlipYear");values.put(MediaStore.Images.Media.IS_PENDING,1);
+                    destination=getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
+                    if(destination==null)throw new IOException("无法创建手机照片");
+                    copyToUri(f,destination);
+                    ContentValues done=new ContentValues();done.put(MediaStore.Images.Media.IS_PENDING,0);
+                    if(getContentResolver().update(destination,done,null,null)!=1)throw new IOException("手机相册提交失败");
+                    destination=null;
+                    runOnUiThread(()->savedPhone("已保存到手机 Pictures/FlipYear，新照片独立保留。"));
+                }else{
+                    final File stagedFile=f;f=null;
+                    runOnUiThread(()->{
+                        if(destroyed){stagedFile.delete();return;}
+                        exportFile=stagedFile;
+                        try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/png").putExtra(Intent.EXTRA_TITLE,title),EXPORT);}
+                        catch(Exception e){stagedFile.delete();exportFile=null;savedPhone("无法打开保存位置。");}
+                    });
+                }
+            }catch(Exception|OutOfMemoryError e){
+                if(destination!=null)try{getContentResolver().delete(destination,null,null);}catch(Exception ignored){}
+                runOnUiThread(()->savedPhone("未保存："+message(e)));
+            }finally{if(f!=null)f.delete();}
+        });
+    }
+    private void copyToUri(File f,Uri dest)throws IOException{
+        OriginalBytes.Identity identity;
+        try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(dest,"wt")){
+            if(out==null)throw new IOException("无法写入手机照片");
+            identity=OriginalBytes.transfer(in,out,AlbumArchive.MAX_VIDEO);
+        }
+        try(InputStream in=getContentResolver().openInputStream(dest)){OriginalBytes.transfer(in,null,AlbumArchive.MAX_VIDEO).require(identity.size,identity.checksum);}
+    }
+    private void savedPhone(String value){if(destroyed)return;saving=false;status.setText(value);updateControls();}
+    @Override protected void onActivityResult(int code,int resultCode,Intent data){
+        super.onActivityResult(code,resultCode,data);
+        if(code!=EXPORT)return;
+        File f=exportFile;exportFile=null;
+        if(f==null||resultCode!=RESULT_OK||data==null||data.getData()==null){if(f!=null)f.delete();savedPhone("已取消保存。");return;}
+        final Uri uri=data.getData();
+        worker.execute(()->{
+            try{copyToUri(f,uri);runOnUiThread(()->savedPhone("高清 PNG 已保存，字节校验一致。"));}
+            catch(Exception e){runOnUiThread(()->savedPhone("保存未通过校验："+message(e)));}
+            finally{f.delete();}
+        });
+    }
+    @Override public void onBackPressed(){
+        if(saving){Toast.makeText(this,"请等待 PNG 保存完成",Toast.LENGTH_SHORT).show();return;}
+        if(working){
+            new android.app.AlertDialog.Builder(this).setMessage("停止高清化并返回？原片不会改变。").setNegativeButton("继续处理",null)
+                .setPositiveButton("停止并返回",(d,w)->{requestStop();finish();}).show();
+        }else super.onBackPressed();
+    }
+    @Override protected void onDestroy(){
+        destroyed=true;cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
+        if(exportFile!=null)exportFile.delete();image.setImageDrawable(null);
+        // Saving worker may still reference the result; do not recycle during an active write.
+        if(!saving)clearResult();
+        if(beforePreview!=null)beforePreview.recycle();
+        super.onDestroy();
+    }
+}

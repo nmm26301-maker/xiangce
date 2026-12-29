@@ -4,9 +4,13 @@ def apkManifest = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocu
 android {
     namespace 'com.flipyear.album'
     compileSdk 35
+    androidResources { noCompress += ['param', 'bin'] }
     defaultConfig { applicationId 'com.flipyear.album'; minSdk 26; targetSdk 34; versionCode apkManifest.getAttribute('android:versionCode').toInteger(); versionName apkManifest.getAttribute('android:versionName') }
     signingConfigs {
         debug { storeFile rootProject.file('signing/flipyear-debug.jks'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
 }
+
+// Build upscale-sdk first; release AAR carries all offline models and native code.
+dependencies { implementation files('../upscale-sdk/library/build/outputs/aar/library-release.aar') }

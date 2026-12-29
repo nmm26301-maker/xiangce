@@ -4,16 +4,24 @@ cd "$(dirname "$0")"
 : "${ANDROID_HOME:?请设置 ANDROID_HOME 指向 Android SDK}"
 build_tools="${ANDROID_BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}"
 android_jar="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
-rm -rf build/classes build/dex build/compiled build/generated
-mkdir -p build/classes build/dex build/compiled build/generated signing
+upscale_aar="${UPSCALE_AAR:-upscale-sdk/library/build/outputs/aar/library-release.aar}"
+[[ -f "$upscale_aar" ]] || { echo '请先编译独立 AI SDK AAR。' >&2; exit 1; }
+rm -rf build/classes build/dex build/compiled build/generated build/upscale build/apk-native build/apk-assets
+mkdir -p build/classes build/dex build/compiled build/generated build/upscale build/apk-native/lib build/apk-assets signing
+unzip -q "$upscale_aar" -d build/upscale
+test -f build/upscale/classes.jar
+cp -a app/src/main/assets/. build/apk-assets/
+cp -a build/upscale/assets/. build/apk-assets/
+cp -a build/upscale/jni/. build/apk-native/lib/
 "$build_tools/aapt2" compile --dir app/src/main/res -o build/compiled
-"$build_tools/aapt2" link -o build/resources.apk -I "$android_jar" --manifest app/src/main/AndroidManifest.xml -A app/src/main/assets --java build/generated --auto-add-overlay build/compiled/*.flat
-java com.sun.tools.javac.Main --release 8 -cp "$android_jar" -d build/classes build/generated/com/flipyear/album/R.java app/src/main/java/com/flipyear/album/*.java
+"$build_tools/aapt2" link -o build/resources.apk -I "$android_jar" --manifest app/src/main/AndroidManifest.xml -A build/apk-assets -0 param -0 bin --java build/generated --auto-add-overlay build/compiled/*.flat
+java com.sun.tools.javac.Main --release 8 -cp "$android_jar:build/upscale/classes.jar" -d build/classes build/generated/com/flipyear/album/R.java app/src/main/java/com/flipyear/album/*.java
 java sun.tools.jar.Main cf build/classes.jar -C build/classes .
-"$build_tools/d8" --min-api 26 --lib "$android_jar" --output build/dex build/classes.jar
+"$build_tools/d8" --min-api 26 --lib "$android_jar" --output build/dex build/classes.jar build/upscale/classes.jar
 cp build/resources.apk build/unsigned.apk
-(cd build/dex && zip -q -u ../unsigned.apk classes.dex)
-"$build_tools/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+(cd build/dex && zip -q -u ../unsigned.apk classes*.dex)
+(cd build/apk-native && zip -q -0 -r ../unsigned.apk lib)
+"$build_tools/zipalign" -P 16 -f 4 build/unsigned.apk build/aligned.apk
 key=signing/flipyear-debug.jks
 [[ -f "$key" ]] || { echo '缺少旧版覆盖安装签名文件。' >&2; exit 1; }
 version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("app/src/main/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')

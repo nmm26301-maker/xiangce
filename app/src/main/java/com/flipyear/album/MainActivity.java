@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private AlbumPdf albumPdf;
     private String previousAccess = "";
     private boolean launchingVideo;
+    private boolean launchingAi;
     private boolean readerFullscreen;
     private volatile int pendingWidgetId;
     private android.database.ContentObserver mediaObserver;
@@ -82,7 +83,18 @@ public final class MainActivity extends Activity {
         web.addJavascriptInterface(albumPdf, "PhotoBook");
         web.addJavascriptInterface(new BackupBridge(), "Android");
         web.addJavascriptInterface(customMedia, "AlbumMedia");
+        web.addJavascriptInterface(new AiBridge(), "AiUpscale");
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (!"https://flipyear.local/index.html".equals(url)) return;
+                try (java.io.InputStream in = getAssets().open("ai-upscale.js");
+                     java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
+                    byte[] block = new byte[4096]; int n;
+                    while ((n = in.read(block)) != -1) bytes.write(block, 0, n);
+                    view.evaluateJavascript(new String(bytes.toByteArray(), StandardCharsets.UTF_8), null);
+                } catch (java.io.IOException e) { android.util.Log.e("FlipYear", "高清化入口加载失败", e); }
+            }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return true;
@@ -152,6 +164,30 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused && readerFullscreen) applyReaderFullscreen();
+    }
+
+    private final class AiBridge {
+        @JavascriptInterface public void open(String id, String book, String date, String name, String checksum, long bytes) {
+            runOnUiThread(() -> {
+                if (launchingAi || isFinishing()) return;
+                if (!AlbumArchive.photoId(id) && (id == null || !id.matches("device-[1-9][0-9]{0,18}"))) return;
+                if (customMedia != null && customMedia.aiMediaBusy()) {
+                    android.widget.Toast.makeText(MainActivity.this, "请先完成当前媒体操作", android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                launchingAi = true;
+                try {
+                    startActivityForResult(new Intent(MainActivity.this, AiUpscaleActivity.class)
+                        .putExtra(AiUpscaleActivity.SOURCE, id).putExtra(AiUpscaleActivity.BOOK, book)
+                        .putExtra(AiUpscaleActivity.DATE, date).putExtra(AiUpscaleActivity.NAME, name)
+                        .putExtra(AiUpscaleActivity.HASH, checksum).putExtra(AiUpscaleActivity.BYTES, bytes),
+                        AiUpscaleActivity.REQUEST);
+                } catch (Exception e) {
+                    launchingAi = false;
+                    android.widget.Toast.makeText(MainActivity.this, "无法打开 AI 高清化", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
     }
 
     private final class BackupBridge {
@@ -326,6 +362,14 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AiUpscaleActivity.REQUEST) {
+            launchingAi = false;
+            if (resultCode == RESULT_OK && data != null && customMedia != null)
+                customMedia.importEnhanced(data.getStringExtra(AiUpscaleActivity.TOKEN),
+                    data.getStringExtra(AiUpscaleActivity.BOOK), data.getStringExtra(AiUpscaleActivity.DATE),
+                    data.getStringExtra(AiUpscaleActivity.NAME));
+            return;
+        }
         if (albumPdf != null && albumPdf.handleResult(requestCode, resultCode, data)) return;
         if (originalMedia != null && originalMedia.handleResult(requestCode, resultCode, data)) return;
         if (customMedia != null && customMedia.handleResult(requestCode, resultCode, data)) return;
@@ -428,7 +472,7 @@ public final class MainActivity extends Activity {
         if (mediaLibrary != null) mediaLibrary.cancelScan();
         if (mediaObserver != null) { getContentResolver().unregisterContentObserver(mediaObserver); mediaObserver = null; }
         if (customMedia != null) customMedia.close();
-        if (web != null) { web.removeJavascriptInterface("Android"); web.removeJavascriptInterface("AlbumMedia"); web.destroy(); web = null; }
+        if (web != null) { web.removeJavascriptInterface("Android"); web.removeJavascriptInterface("AlbumMedia"); web.removeJavascriptInterface("AiUpscale"); web.destroy(); web = null; }
         super.onDestroy();
     }
 }
