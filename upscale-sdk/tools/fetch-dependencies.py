@@ -11,6 +11,7 @@ MODEL_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/rea
 MODELS=("realesrgan-x4plus", "realesrgan-x4plus-anime")
 ABIS=("arm64-v8a","armeabi-v7a","x86_64")
 LICENSES={
+    "KAIR-LICENSE.txt":"https://raw.githubusercontent.com/cszn/KAIR/master/LICENSE",
     "NCNN-LICENSE.txt":"https://raw.githubusercontent.com/Tencent/ncnn/20240410/LICENSE.txt",
     "Real-ESRGAN-LICENSE.txt":"https://raw.githubusercontent.com/xinntao/Real-ESRGAN/v0.2.5.0/LICENSE",
     "Real-ESRGAN-ncnn-LICENSE.txt":"https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/LICENSE",

@@ -17,7 +17,8 @@ import java.util.concurrent.TimeUnit;
 public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
-        FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3");
+        FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -27,17 +28,25 @@ public final class Upscaler implements AutoCloseable {
     public static final class Options {
         public final Model model;
         public final Backend backend;
-        public final int scale, tileSize, threads;
+        public final int scale, tileSize, threads, noiseSigma;
         public final long maxOutputPixels;
         public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels) {
+            this(model, backend, scale, tileSize, threads, maxOutputPixels, 25);
+        }
+        public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma) {
             this.model = Objects.requireNonNull(model);
             this.backend = Objects.requireNonNull(backend);
             if (scale != 1 && scale != 2 && scale != 4) throw new IllegalArgumentException("scale must be 1, 2 or 4");
             if (tileSize < 32 || tileSize > 160) throw new IllegalArgumentException("tileSize must be 32..160");
             if (threads < 1 || threads > 8) throw new IllegalArgumentException("threads must be 1..8");
             if (maxOutputPixels < 1 || maxOutputPixels > 64_000_000L) throw new IllegalArgumentException("invalid pixel limit");
+            if (noiseSigma < 0 || noiseSigma > 75) throw new IllegalArgumentException("noiseSigma must be 0..75");
+            if (model == Model.DENOISE && scale != 1) throw new IllegalArgumentException("FFDNet requires scale 1");
+            this.noiseSigma = noiseSigma;
             this.scale = scale; this.tileSize = tileSize; this.threads = threads; this.maxOutputPixels = maxOutputPixels;
         }
+        public static Options denoise(int sigma) { return new Options(Model.DENOISE, Backend.AUTO, 1, 80, 4, 32_000_000, sigma); }
+        public static Options portrait2x() { return new Options(Model.PORTRAIT, Backend.AUTO, 2, 80, 4, 32_000_000); }
         public static Options photo2x() { return new Options(Model.PHOTO, Backend.AUTO, 2, 64, 4, 32_000_000); }
         public static Options photo4x() { return new Options(Model.PHOTO, Backend.AUTO, 4, 64, 4, 32_000_000); }
         public static Options fast2x() { return new Options(Model.FAST_PHOTO, Backend.AUTO, 2, 80, 4, 32_000_000); }
@@ -49,8 +58,9 @@ public final class Upscaler implements AutoCloseable {
         public final Bitmap bitmap;
         public final Backend backend;
         public final Model model;
-        public final int scale;
-        Result(Bitmap bitmap, Backend backend, Options options) {
+        public final int scale, facesEnhanced;
+        Result(Bitmap bitmap, Backend backend, Options options, int facesEnhanced) {
+            this.facesEnhanced = facesEnhanced;
             this.bitmap = bitmap; this.backend = backend; model = options.model; scale = options.scale;
         }
         /** PNG lossless encoding; does not close the caller's stream. */
@@ -113,8 +123,8 @@ public final class Upscaler implements AutoCloseable {
     }
     private Result run(Bitmap input, Options options, Backend backend, Progress progress) throws UpscaleException {
         final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
-        final int tile = backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize;
-        final int padding = options.model == Model.FAST_PHOTO || options.model == Model.GENTLE_PHOTO ? 36 : 24;
+        final int tile = (backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize) & ~1;
+        final int padding = options.model == Model.DENOISE ? 28 : (options.model == Model.FAST_PHOTO || options.model == Model.GENTLE_PHOTO || options.model == Model.PORTRAIT ? 36 : 24);
         final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
         long handle = NativeBridge.open(assets, options.model.asset, backend == Backend.VULKAN, options.threads);
         if (handle == 0L) throw new UpscaleException("Failed to initialize " + backend + " / " + options.model);
@@ -134,7 +144,7 @@ public final class Upscaler implements AutoCloseable {
                     int[] sourcePixels = new int[pw*ph];
                     input.getPixels(sourcePixels, 0, pw, x0, y0, pw, ph);
                     int[] enhanced = NativeBridge.infer(handle, sourcePixels, pw, ph,
-                        x-x0, y-y0, coreW, coreH, scale);
+                        x-x0, y-y0, coreW, coreH, scale, options.noiseSigma);
                     if (enhanced == null || enhanced.length != coreW*coreH*scale*scale)
                         throw new UpscaleException("Neural inference failed on " + backend);
                     output.setPixels(enhanced, 0, coreW*scale, x*scale, y*scale, coreW*scale, coreH*scale);
@@ -142,8 +152,10 @@ public final class Upscaler implements AutoCloseable {
                 }
             }
             checkCancellation();
+            int faces = options.model == Model.PORTRAIT ? PortraitDetail.enhance(input, output) : 0;
+            checkCancellation();
             success = true;
-            return new Result(output, backend, options);
+            return new Result(output, backend, options, faces);
         } finally {
             NativeBridge.close(handle);
             if (!success && output != null) output.recycle();

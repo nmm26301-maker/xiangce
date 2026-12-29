@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.flipyear.album.tests">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:label="FlipYear AI smoke" android:debuggable="true"/>
+    <instrumentation android:name=".AiSmoke" android:targetPackage="com.flipyear.album" android:functionalTest="true"/>
+</manifest>
