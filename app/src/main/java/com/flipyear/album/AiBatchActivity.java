@@ -168,7 +168,7 @@ public final class AiBatchActivity extends Activity {
                             staged=null;
                         }else save(staged,filename);
                         success++;
-                        item.selected=false;
+                        runOnUiThread(()->item.selected=false);
                         report(item.name+(album?" · 待导入 ":" · 已保存 ")+result.width+" × "+result.height+" · "+AiUpscaleActivity.modelName(result.model));
                     }catch(CancellationException cancelled){break;}
                     catch(Exception|OutOfMemoryError|LinkageError error){failed++;report(item.name+"：失败，"+shortMessage(error));}

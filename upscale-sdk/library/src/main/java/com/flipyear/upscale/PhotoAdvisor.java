@@ -41,7 +41,9 @@ public final class PhotoAdvisor {
             n++;
         }
         if(n<128)return Upscaler.Model.FAST_PHOTO;
-        if(flat>.63*n && edges>.012*n && palette<160)return Upscaler.Model.ANIME;
+        // Fine grids and line art can contain many edge pixels even with fully flat fills.
+        boolean fineLineArt=palette<=16 && flat>.35*n && edges>.07*n;
+        if(fineLineArt||(flat>.63*n && edges>.012*n && palette<160))return Upscaler.Model.ANIME;
         if(eligible>.3*n && rough>.32*eligible && flat<.12*n)
             return scale==1?Upscaler.Model.DENOISE:Upscaler.Model.FAST_PHOTO;
         if(flat>.28*n || (eligible>.55*n && rough<.07*eligible))return Upscaler.Model.GENTLE_PHOTO;

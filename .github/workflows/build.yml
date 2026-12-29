@@ -60,6 +60,7 @@ jobs:
           timeout 90s node tests/videos.cjs
           timeout 90s node tests/custom-videos.cjs
           timeout 90s node tests/original-media.cjs
+          timeout 90s node tests/album-batch.cjs
           timeout 90s node tests/gallery-management.cjs
       - name: Browser tests for rendering and gestures
         run: |
