@@ -19,10 +19,14 @@
    if(!p||isVideo(p))continue;
    const id=originalReference(p);
    if(!id||seen.has(id))continue;
-   seen.add(id);entries.push({id,name:String(p.filename||'FlipYear').slice(0,180),hash:String(p.originalSha256||'').slice(0,80),bytes:Number(p.originalBytes)||0,selected:p===current});
+   seen.add(id);entries.push({id,name:String(p.filename||'FlipYear').slice(0,180),date:String(p.date||"").slice(0,10),hash:String(p.originalSha256||'').slice(0,80),bytes:Number(p.originalBytes)||0,selected:p===current});
    if(entries.length>=200)break;
   }
-  try{AiUpscale.openBatch(JSON.stringify(entries));}catch{showToast('无法打开批量高清化。',true);}
+  const book=originalBook(current);
+  const books=(state?.books||[]).filter(b=>b?.id&&b.id!=='daily'&&Array.isArray(b.pages)&&b.pages.length<ALBUM_PAGE_LIMIT)
+   .map(b=>({id:b.id,title:String(b.title||'未命名相册').slice(0,60),room:ALBUM_PAGE_LIMIT-b.pages.length,current:b.id===book?.id}))
+   .sort((a,b)=>Number(b.current)-Number(a.current)).slice(0,200);
+  try{AiUpscale.openBatch(JSON.stringify({entries,books}));}catch{showToast('无法打开批量高清化。',true);}
  };
 
  function refresh(){

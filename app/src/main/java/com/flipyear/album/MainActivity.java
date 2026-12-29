@@ -371,7 +371,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if(requestCode==AiBatchActivity.REQUEST){launchingAi=false;return;}
+        if(requestCode==AiBatchActivity.REQUEST){
+            launchingAi=false;
+            if(resultCode==RESULT_OK&&data!=null&&customMedia!=null)
+                customMedia.importEnhancedBatch(data.getStringExtra(AiUpscaleActivity.BOOK),data.getStringExtra(AiBatchActivity.RESULTS));
+            return;
+        }
         if (requestCode == AiUpscaleActivity.REQUEST) {
             launchingAi = false;
             if (resultCode == RESULT_OK && data != null && customMedia != null)

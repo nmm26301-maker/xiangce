@@ -1,6 +1,11 @@
 package com.flipyear.album.tests;
 
 import android.app.Instrumentation;
+import android.app.Activity;
+import android.content.Intent;
+import com.flipyear.upscale.PhotoAdvisor;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import android.os.Bundle;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -74,6 +79,78 @@ public final class AiSmoke extends Instrumentation {
             android.util.Log.i("FlipYearAiSmoke","STREAM_PNG_PASS exact PNG parity, JPEG rotation, model reuse, destination protection, cancellation");
         }finally{for(File f:new File[]{source,dest,second,cancel,jpeg,rotated})f.delete();}
     }
+    private void automatic(Upscaler sdk,Bitmap input)throws Exception{
+        Bitmap art=Bitmap.createBitmap(48,48,Bitmap.Config.ARGB_8888);
+        for(int y=0;y<48;y++)for(int x=0;x<48;x++)art.setPixel(x,y,((x/8+y/8)%2==0)?0xff112233:0xffeeeeee);
+        require(PhotoAdvisor.suggest(art,2)==Upscaler.Model.ANIME,"graphic selection");
+        art.eraseColor(0xff889999);require(PhotoAdvisor.suggest(art,1)==Upscaler.Model.GENTLE_PHOTO,"flat selection");
+        art.recycle();
+        Bitmap noise=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888);Random random=new Random(130);
+        for(int y=0;y<64;y++)for(int x=0;x<64;x++){int gray=128+random.nextInt(61)-30;noise.setPixel(x,y,0xff000000|gray*65793);}
+        require(PhotoAdvisor.suggest(noise,1)==Upscaler.Model.DENOISE,"noise selection");
+        require(PhotoAdvisor.suggest(noise,2)==Upscaler.Model.FAST_PHOTO,"user scale protected");
+        Upscaler.Options o=new Upscaler.Options(Upscaler.Model.AUTO_SELECT,Upscaler.Backend.CPU,1,32,2,100000);
+        Upscaler.Result a=sdk.enhance(noise,o,null);
+        File src=scratch(".png"),dst=scratch(".png");
+        try{
+            require(a.model==Upscaler.Model.DENOISE,"resolved model");
+            try(FileOutputStream out=new FileOutputStream(src)){noise.compress(Bitmap.CompressFormat.PNG,100,out);}
+            Bitmap area=PhotoAdvisor.readPatch(getTargetContext().getContentResolver(),Uri.fromFile(src),1f,0f,12,17);
+            require(area.getWidth()==12&&area.getHeight()==17&&area.getPixel(0,0)==noise.getPixel(52,0),"corner patch");area.recycle();
+            Upscaler.StreamResult b=sdk.enhanceToPng(getTargetContext().getContentResolver(),Uri.fromFile(src),dst,o,null);
+            require(b.model==a.model,"automatic stream model");
+            Bitmap out=BitmapFactory.decodeFile(dst.getPath());require(Arrays.equals(pixels(a.bitmap),pixels(out)),"automatic stream parity");out.recycle();
+        }finally{noise.recycle();a.bitmap.recycle();src.delete();dst.delete();}
+        android.util.Log.i("FlipYearAiSmoke","AUTO_PATCH_PASS graphic, noise, flat, magnification, native corner crop, parity");
+    }
+    private void albumTest(Bitmap input)throws Exception{
+        String pkg=getTargetContext().getPackageName();
+        Activity owner=startActivitySync(new Intent().setClassName(pkg,pkg+".AiBatchActivity")
+            .putExtra("batchItems","{\"entries\":[],\"books\":[{\"id\":\"test\",\"title\":\"Test\",\"room\":10}]}")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        File dir=new File(owner.getCacheDir(),"ai-upscale-results");dir.mkdirs();
+        File storage=new File(owner.getFilesDir(),"album-videos");storage.mkdirs();
+        File old=new File(storage,"local-photo-"+UUID.randomUUID()+".bin");
+        try{
+            try(FileOutputStream f=new FileOutputStream(old)){input.compress(Bitmap.CompressFormat.PNG,100,f);}
+            byte[] original=java.nio.file.Files.readAllBytes(old.toPath());
+            ClassLoader cl=owner.getClassLoader();
+            Class<?> cls=cl.loadClass(pkg+".CustomMedia"),cb=cl.loadClass(pkg+".MediaLibrary$Callback");
+            Object sink=java.lang.reflect.Proxy.newProxyInstance(cl,new Class[]{cb},(p,m,args)->null);
+            java.lang.reflect.Constructor<?> ctor=cls.getDeclaredConstructor(Activity.class,cb);ctor.setAccessible(true);
+            Object media=ctor.newInstance(owner,sink);
+            java.lang.reflect.Method batch=cls.getDeclaredMethod("importEnhancedBatch",String.class,String.class);batch.setAccessible(true);
+            java.lang.reflect.Method ack=cls.getMethod("finishResult",String.class,boolean.class);
+            java.lang.reflect.Method busy=cls.getDeclaredMethod("aiMediaBusy");busy.setAccessible(true);
+            for(boolean keep:new boolean[]{false,true}){
+                JSONArray list=new JSONArray();
+                for(int n=0;n<3;n++){
+                    String token=UUID.randomUUID().toString();
+                    if(n!=1)try(FileOutputStream out=new FileOutputStream(new File(dir,token+".png"))){out.write(original);}
+                    list.put(new JSONObject().put("token",token).put("name","Photo"+n+".png").put("date","2025-01-02"));
+                }
+                batch.invoke(media,"test",list.toString());
+                String token="";
+                for(int i=0;i<200;i++){token=owner.getSharedPreferences("album-media",0).getString("pending","");if(!token.isEmpty())break;Thread.sleep(30);}
+                require(!token.isEmpty(),"pending album transaction");
+                File manifest=new File(owner.getFilesDir(),"album-result-"+token+".json");
+                JSONObject doc=new JSONObject(new String(java.nio.file.Files.readAllBytes(manifest.toPath()),"UTF-8"));
+                JSONArray pages=doc.getJSONArray("pages");
+                require(pages.length()==2&&doc.getJSONArray("skipped").length()==1&&"test".equals(doc.getString("target")),"good and missing PNG");
+                require(!pages.getJSONObject(0).getString("originalId").equals(pages.getJSONObject(1).getString("originalId")),"independent photo ids");
+                ack.invoke(media,token,keep);
+                for(int i=0;i<200&&(Boolean)busy.invoke(media);i++)Thread.sleep(30);
+                require(!(Boolean)busy.invoke(media)&&!manifest.exists(),"transaction cleared");
+                for(int i=0;i<2;i++){
+                    File file=new File(storage,pages.getJSONObject(i).getString("originalId")+".bin");
+                    require(file.exists()==keep,"commit/rollback mismatch");
+                    if(keep){require(Arrays.equals(original,java.nio.file.Files.readAllBytes(file.toPath())),"changed bytes");file.delete();}
+                }
+                require(Arrays.equals(original,java.nio.file.Files.readAllBytes(old.toPath())),"original changed");
+            }
+            android.util.Log.i("FlipYearAiSmoke","BATCH_COMMIT_PASS launch, missing item isolation, commit, rollback, original bytes");
+        }finally{old.delete();runOnMainSync(owner::finish);}
+    }
     private void smoke() throws Exception {
         int w=65,h=35;
         Bitmap input=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
@@ -98,6 +175,8 @@ public final class AiSmoke extends Instrumentation {
                 require(Arrays.equals(pixels(input),noisy),"source mutated");
             }finally{denoise.bitmap.recycle();}
             streaming(sdk,input);
+            automatic(sdk,input);
+            albumTest(input);
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){

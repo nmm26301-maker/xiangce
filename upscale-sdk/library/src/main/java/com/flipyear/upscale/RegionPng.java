@@ -81,7 +81,7 @@ final class RegionPng {
             default:return new Rect(x0,y0,x1,y1);
         }
     }
-    private static Bitmap decode(BitmapRegionDecoder decoder,int orientation,int w,int h,int x0,int y0,int x1,int y1)throws IOException{
+    static Bitmap decode(BitmapRegionDecoder decoder,int orientation,int w,int h,int x0,int y0,int x1,int y1)throws IOException{
         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inPreferredConfig=Bitmap.Config.ARGB_8888;opts.inScaled=false;
         Bitmap src=decoder.decodeRegion(rawRect(orientation,w,h,x0,y0,x1,y1),opts);
         if(src==null)throw new IOException("Unable to decode region");

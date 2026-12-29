@@ -310,18 +310,59 @@ public final class CustomMedia {
 
     boolean aiMediaBusy() { return busy.get(); }
 
-    /** Commit an AI-created PNG through the same recoverable media transaction as original import. */
-    void importEnhanced(String token, String book, String date, String name) {
-        final File staged;
-        try { staged = AiUpscaleActivity.staged(activity, token); }
-        catch (IOException e) { notifyOwner("window.onAlbumMediaError?.('高清副本编号无效')"); return; }
-        if (book == null || book.isEmpty() || book.length() > 100 || !staged.isFile()) {
-            staged.delete(); notifyOwner("window.onAlbumMediaError?.('高清副本或目标相册不可用')"); return;
+    void importEnhanced(String token,String book,String date,String name){
+        try{
+            JSONObject item=new JSONObject().put("token",token).put("date",date).put("name",name);
+            importEnhancedBatch(book,new JSONArray().put(item).toString());
+        }catch(JSONException e){notifyOwner("window.onAlbumMediaError?.('高清副本信息无效')");}
+    }
+
+    /** Only staged UUID files can become independent album pages. One durable result per batch. */
+    void importEnhancedBatch(String book,String raw){
+        final JSONArray items;
+        try{
+            if(raw==null||raw.length()>100000)throw new IOException();
+            items=new JSONArray(raw);
+            if(items.length()<1||items.length()>50)throw new IOException();
+        }catch(Exception e){notifyOwner("window.onAlbumMediaError?.('高清副本清单无效')");return;}
+        if(book==null||book.isEmpty()||book.length()>100||(book.startsWith("day:")&&items.length()!=1)||!claim()){
+            clearEnhanced(items);
+            notifyOwner("window.onAlbumMediaError?.('目标相册不可用或正在处理其他媒体，原片已保留')");return;
         }
-        if (!claim()) { staged.delete(); notifyOwner("window.onAlbumMediaError?.('请先完成其他媒体任务，再处理高清照片')"); return; }
-        worker.execute(() -> {
-            List<File> created = new ArrayList<>();
-            try {
+        worker.execute(()->{
+            List<File> created=new ArrayList<>();
+            try{
+                JSONArray pages=new JSONArray(),skipped=new JSONArray();
+                HashSet<String> seen=new HashSet<>();
+                for(int i=0;i<items.length();i++){
+                    JSONObject entry=items.getJSONObject(i);
+                    String token=entry.optString("token"),date=entry.optString("date"),name=entry.optString("name");
+                    int before=created.size();
+                    try{
+                        if(!seen.add(token))throw new IOException("重复副本");
+                        File staged=AiUpscaleActivity.staged(activity,token);
+                        if(!staged.isFile())throw new IOException("临时副本已失效");
+                        pages.put(copyEnhanced(staged,name,date,created));
+                    }catch(Exception problem){
+                        while(created.size()>before)created.remove(created.size()-1).delete();
+                        skipped.put(new JSONObject().put("name",name).put("reason","PNG 未能保存或校验失败"));
+                    }
+                }
+                if(pages.length()==0)throw new IOException("没有可导入的高清副本");
+                JSONObject payload=new JSONObject().put("type","importPhotos").put("target",book)
+                    .put("pages",pages).put("selected",items.length()).put("processed",items.length())
+                    .put("savedBefore",0).put("more",false).put("skipped",skipped).put("aiCopies",true);
+                emit(payload,created);
+            }catch(Exception|OutOfMemoryError e){
+                for(File file:created)file.delete();
+                error("高清副本未能导入："+e.getMessage());
+            }finally{clearEnhanced(items);}
+        });
+    }
+    private void clearEnhanced(JSONArray items){
+        for(int i=0;i<items.length();i++)try{AiUpscaleActivity.staged(activity,items.getJSONObject(i).getString("token")).delete();}catch(Exception ignored){}
+    }
+    private JSONObject copyEnhanced(File staged,String name,String date,List<File> created)throws Exception{
                 String id = "local-photo-" + UUID.randomUUID();
                 File dest = file(activity, id);
                 if (!dest.createNewFile()) throw new IOException("独立副本创建失败");
@@ -342,15 +383,7 @@ public final class CustomMedia {
                     .put("originalId", id).put("originalBytes", identity.size).put("originalSha256", identity.checksum)
                     .put("originalMime", "image/png").put("width", bounds.outWidth).put("height", bounds.outHeight)
                     .put("src", posterUrl(id)).put("caption", "").put("layout", "classic").put("filename", filename).put("date", selectedDate);
-                JSONObject payload = new JSONObject().put("type", "importPhotos").put("target", book)
-                    .put("pages", new JSONArray().put(page)).put("selected", 1).put("processed", 1)
-                    .put("savedBefore", 0).put("more", false).put("skipped", new JSONArray());
-                emit(payload, created);
-            } catch (Exception | OutOfMemoryError e) {
-                for (File f : created) f.delete();
-                error("高清副本未能导入：" + e.getMessage());
-            } finally { staged.delete(); }
-        });
+                return page;
     }
 
     private void verifyOriginals(JSONObject manifest, Map<String, File> files) throws Exception {

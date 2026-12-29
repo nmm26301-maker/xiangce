@@ -1,4 +1,4 @@
-# FlipYear Upscale Android SDK 1.3.0
+# FlipYear Upscale Android SDK 1.4.0
 
 独立的 Android AAR 图片超分辨率开发库。真实使用 Real-ESRGAN 模型，不调用任何付费接口，运行时不需要网络权限。可接入 FlipYear 或其他 Android 原生应用。
 
@@ -15,10 +15,10 @@
 
 ## 接入
 
-把 `FlipYear-Upscale-SDK-1.3.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
+把 `FlipYear-Upscale-SDK-1.4.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
 
 ```groovy
-implementation files('libs/FlipYear-Upscale-SDK-1.3.0.aar')
+implementation files('libs/FlipYear-Upscale-SDK-1.4.0.aar')
 ```
 
 独立 AAR 不要求宿主额外依赖、联网权限或云端 API。宿主 minSdk 必须至少 26。若宿主设置了 abiFilters，请包含实际目标 ABI。不要将同一个 SDK 重复引用。
@@ -53,7 +53,7 @@ new Upscaler.Options(
 ```
 缩放倍率 1、2、4；tile 32~160；CPU 线程 1~8；最大结果像素 1~64,000,000。实际内存保护可能进一步限制输出。CPU 推理较慢，大照片应优先 1 倍修复/2 倍或降低待处理尺寸。透明通道按原图最近邻保留；RGB 神经网络输出按 sRGB 解释。批量处理按顺序提交，单次最多 8 个等待任务，宿主应逐张释放输出 Bitmap。
 
-## FlipYear 2.16.2 实际接入
+## FlipYear 2.16.3 实际接入
 
 相册照片详情页已新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；可选择模型、倍率、原始或省内存输入，处理方式，显示进度和取消按钮。用户确认后可另存至同一本相册（独立记录）或手机相册；原片及现有记录保留。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
 
@@ -67,7 +67,7 @@ new Upscaler.Options(
 4. 将各 ABI 的 jni/<abi>/libflipyear_upscale.so 放入 APK 的 lib/<abi>/ 下，使用不压缩方式、16KB 对齐后签名。
 5. 继续使用原 FlipYear 签名、包名及版本管理方式；不要改动原片文件或原有数据库记录。
 
-上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.2 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
+上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.3 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
 
 ## 可复现构建
 
@@ -118,6 +118,27 @@ try (Upscaler sdk = new Upscaler(context)) {
 - 通过 Android 区域解码器按原始像素读取图块，处理条带并增量写入 PNG，避免分配完整输入及输出位图。条带缓冲区目标约 8 MiB，仍需模型、解码器、原始压缩数据及磁盘空间；不是总内存上限。输出最多 6400 万像素且单边不超过 32768。
 - 支持区域解码器兼容的静态图片格式及 EXIF 方向处理。遇到不支持区域解码的图片，明确报错，可在单张页面选择整图处理。人像模式需要整图检测，不能通过该 API 调用。
 - 目标文件必须不存在，取消或失败时清理该次不完整文件。批量调用同一个 Upscaler 实例可以复用同一模型/线程/后端的原生网络；关闭实例释放模型。自动 GPU 失败后该实例后续使用 CPU。
-- FlipYear 相册预览页面新增批量高清化，前 200 张可选（每批最多 50 张），也能选择手机照片。逐张处理和保存并记录成功或失败；输出为手机 Pictures/FlipYear/AI 的独立副本，Android 8/9 通过系统文件夹选择。批量暂不直接写入 FlipYear 相册书，单张仍支持。
+- FlipYear 相册预览页面新增批量高清化，前 200 张可选（每批最多 50 张），也能选择手机照片。逐张处理和保存并记录成功或失败；输出为手机 Pictures/FlipYear/AI 的独立副本，Android 8/9 通过系统文件夹选择。可另选已有的 FlipYear 普通相册书，将处理成功的 PNG 作为新照片导入。
 - 单张页面可选原始像素分块导出，并可预览后保存为相册新照片或手机 PNG。动态照片仍只处理静态图片。
 - 没有集成 GFPGAN 或 SwinIR；不存在真实人脸重建或已量化的性能提升承诺。
+
+## 1.4.0 自动选模与局部读图
+
+```java
+Upscaler.Options options = Upscaler.Options.automatic(2);
+try (Upscaler sdk = new Upscaler(context)) {
+    Upscaler.Result r = sdk.enhance(sourceBitmap, options, null);
+    try {
+        android.util.Log.i("Photo", r.model.name());
+        r.writePng(outputStream);
+    } finally {
+        r.bitmap.recycle();
+    }
+}
+```
+
+在工作线程调用。普通位图和原像素分块接口都支持 Model.AUTO_SELECT。默认仍为手动选模。自动模式从中心最多 256 × 256 像素的样本估算噪点、颜色数量、平坦区域和强边缘。倾向于在大色块与清晰轮廓组合时选动漫模型，低噪点时选柔和修复，其余选择快速照片。明显噪点在 1 倍时可以触发 FFDNet，默认强度 25。2 倍和 4 倍都保留选定倍率。不会自动选择人像或精细照片模型。结果中的 model 是实际模型。属于经验规则，中心区域无法代表整张图时可手动切换。
+
+PhotoAdvisor.suggest(bitmap, scale) 或 PhotoAdvisor.suggest(resolver, uri, scale) 可提前获取建议。PhotoAdvisor.readPatch(resolver, uri, 0.5f, 0.5f, 384, 384) 从原文件读取方向校正后的局部图片，坐标按 0 至 1 的比例指定。宽高各不超过 2048，靠边时取完整可用区域。使用结束后释放所得 Bitmap。需要系统支持该格式的区域解码。
+
+FlipYear 单张模式支持点选区域、切换观察范围和滑动分界线。批量模式默认保存手机，也可选择已有普通相册书。每批不超过 50 张，且不超过相册剩余页数。选相册书时会先暂存 PNG，处理结束或主动停止后将已完成的副本交由原有相册导入流程提交，最终以相册保存提示为准。请在此之前保持应用运行并留足暂存空间。批量不写入日记。手机模式中处理成功的条目自动取消勾选，便于重试失败项。

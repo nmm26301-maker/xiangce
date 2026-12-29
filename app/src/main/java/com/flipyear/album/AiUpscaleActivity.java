@@ -41,7 +41,8 @@ public final class AiUpscaleActivity extends Activity {
     private TextView status, dimensions, previewLabel;
     private Spinner model, scale, sourceMode, backend, noise;
     private LinearLayout noiseField;
-    private Button start, stop, compare, saveAlbum, savePhone;
+    private Button start, stop, compare, saveAlbum, savePhone, detail;
+    private DetailCompare detailDialog;
     private ImageView image;
     private ProgressBar progress;
     private Bitmap beforePreview, afterPreview;
@@ -92,8 +93,14 @@ public final class AiUpscaleActivity extends Activity {
         image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffe7e7e0);
         root.addView(image,new LinearLayout.LayoutParams(-1,dp(285)));
         compare=button("查看高清图");compare.setEnabled(false);compare.setOnClickListener(v->{if(afterPreview==null)return;showingResult=!showingResult;refreshPreview();});root.addView(compare);
+        detail=button("局部放大对比");detail.setEnabled(false);detail.setOnClickListener(v->{
+            if(!hasResult()||working||saving)return;
+            Bitmap out=result==null?null:result.bitmap;
+            detailDialog=new DetailCompare(this,worker,source,width,height,afterPreview,out,streamedFile,
+                out==null?streamedResult.width:out.getWidth(),out==null?streamedResult.height:out.getHeight());
+        });root.addView(detail);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
-        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强"});
+        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征"});
         addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍"});
         noiseField=new LinearLayout(this);noiseField.setOrientation(LinearLayout.VERTICAL);
         noise=new Spinner(this);
@@ -193,7 +200,15 @@ public final class AiUpscaleActivity extends Activity {
             case 3:return Upscaler.Model.ANIME;
             case 4:return Upscaler.Model.DENOISE;
             case 5:return Upscaler.Model.PORTRAIT;
+            case 6:return Upscaler.Model.AUTO_SELECT;
             default:return Upscaler.Model.FAST_PHOTO;
+        }
+    }
+    static String modelName(Upscaler.Model m){
+        switch(m){
+            case FAST_PHOTO:return "快速照片";case GENTLE_PHOTO:return "柔和修复";
+            case ANIME:return "动漫插画";case DENOISE:return "独立降噪";case PORTRAIT:return "人像细节";
+            case PHOTO:return "精细照片";default:return "自动选择";
         }
     }
     private void process(){
@@ -229,7 +244,7 @@ public final class AiUpscaleActivity extends Activity {
                 runOnUiThread(()->{
                     if(destroyed||cancel){if(visual!=ready.bitmap)visual.recycle();ready.bitmap.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
                     result=ready;afterPreview=visual;showingResult=true;refreshPreview();
-                    finishWork("处理完成 · "+ready.bitmap.getWidth()+" × "+ready.bitmap.getHeight()+" · "+(ready.backend==Upscaler.Backend.VULKAN?"GPU":"CPU")+(ready.model==Upscaler.Model.PORTRAIT?" · 局部增强 "+ready.facesEnhanced+" 张人脸":"") +"。请确认画面后另存。");
+                    finishWork("处理完成 · "+modelName(ready.model)+" · "+ready.bitmap.getWidth()+" × "+ready.bitmap.getHeight()+" · "+(ready.backend==Upscaler.Backend.VULKAN?"GPU":"CPU")+(ready.model==Upscaler.Model.PORTRAIT?" · 局部增强 "+ready.facesEnhanced+" 张人脸":"") +"。请确认画面后另存。");
                 });
             }catch(CancellationException e){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
             catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("处理未完成："+message(e));});}
@@ -261,7 +276,7 @@ public final class AiUpscaleActivity extends Activity {
                 runOnUiThread(()->{
                     if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
                     streamedFile=ready;streamedResult=r;afterPreview=pv;showingResult=true;refreshPreview();
-                    finishWork("原像素分块完成 · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
+                    finishWork("原像素分块完成 · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
                 });
             }catch(CancellationException stopped){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
             catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("分块处理未完成："+message(e));});}
@@ -278,7 +293,7 @@ public final class AiUpscaleActivity extends Activity {
     private void updateControls(){
         boolean idle=loaded&&!working&&!saving;
         start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
-        compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&hasResult());
+        detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&hasResult());
     }
     private void refreshPreview(){
         image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);
@@ -395,6 +410,7 @@ public final class AiUpscaleActivity extends Activity {
         }else super.onBackPressed();
     }
     @Override protected void onDestroy(){
+        if(detailDialog!=null)detailDialog.dismiss();
         destroyed=true;cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
         if(exportFile!=null)exportFile.delete();image.setImageDrawable(null);
         // Saving worker may still reference the result; do not recycle during an active write.

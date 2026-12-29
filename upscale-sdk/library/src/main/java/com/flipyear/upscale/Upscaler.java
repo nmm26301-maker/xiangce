@@ -21,7 +21,7 @@ public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
         FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
-        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3");
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT("");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -48,6 +48,8 @@ public final class Upscaler implements AutoCloseable {
             this.noiseSigma = noiseSigma;
             this.scale = scale; this.tileSize = tileSize; this.threads = threads; this.maxOutputPixels = maxOutputPixels;
         }
+        public static Options automatic(int scale) {return new Options(Model.AUTO_SELECT,Backend.AUTO,scale,96,4,32_000_000L);}
+        Options resolve(Model chosen){return new Options(chosen,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma);}
         public static Options denoise(int sigma) { return new Options(Model.DENOISE, Backend.AUTO, 1, 80, 4, 32_000_000, sigma); }
         public static Options portrait2x() { return new Options(Model.PORTRAIT, Backend.AUTO, 2, 80, 4, 32_000_000); }
         public static Options photo2x() { return new Options(Model.PHOTO, Backend.AUTO, 2, 64, 4, 32_000_000); }
@@ -106,6 +108,8 @@ public final class Upscaler implements AutoCloseable {
         if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("Use a worker thread");
         if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires a full bitmap");
         if(output.exists())throw new IOException("Destination already exists");
+        checkCancellation();
+        if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(resolver,source,options.scale));
         synchronized(NATIVE_LOCK){
             checkCancellation();
             Backend b=options.backend==Backend.AUTO?(autoCpu?Backend.CPU:Backend.VULKAN):options.backend;
@@ -156,6 +160,8 @@ public final class Upscaler implements AutoCloseable {
                 input = source.copy(Bitmap.Config.ARGB_8888, false);
                 if (input == null) throw new UpscaleException("Cannot read hardware bitmap");
             }
+            checkCancellation();
+            if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(input,options.scale));
             synchronized (NATIVE_LOCK) {
                 checkCancellation();
                 if (options.backend == Backend.AUTO && !autoCpu) {
