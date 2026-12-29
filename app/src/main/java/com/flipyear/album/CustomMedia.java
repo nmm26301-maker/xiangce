@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Private video copies and self-contained album archives, transported through SAF. */
 public final class CustomMedia {
     private static final int PICK = 211, EXPORT = 212, RESTORE = 213, PHOTOS = 214, PAIR = 216, EXPORT_ENCRYPTED = 217, RESTORE_ENCRYPTED = 218;
-    private static final int ALBUM_PHOTO_LIMIT = 100, JOURNAL_PHOTO_LIMIT = 20;
+    private static final int ALBUM_PHOTO_LIMIT = 1000, JOURNAL_PHOTO_LIMIT = 20;
     private final Activity activity;
     private final MediaLibrary.Callback sink;
     // One application-wide queue also protects copies during Activity recreation.
@@ -34,11 +34,49 @@ public final class CustomMedia {
     private String albumOriginals;
     private char[] archivePassword;
     private volatile String pendingToken;
+    private static volatile PhotoImport activeImport;
+    private static volatile java.lang.ref.WeakReference<CustomMedia> currentOwner = new java.lang.ref.WeakReference<>(null);
+
+    // The worker owns the cursor. The WebView can only request a stop between files.
+    private static final class PhotoImport {
+        final String book;
+        final List<Uri> sources;
+        final int capacity;
+        final PhotoBatch batch;
+        final JSONArray skipped = new JSONArray();
+        final boolean journal;
+        int position, saved;
+        volatile boolean stopped;
+        boolean more;
+
+        PhotoImport(String book, List<Uri> sources, int capacity, PhotoBatch batch) {
+            this.book = book;
+            this.sources = sources;
+            this.capacity = capacity;
+            this.batch = batch;
+            journal = book.startsWith("day:");
+        }
+    }
+
+    @JavascriptInterface public void stopPhotoImport() {
+        PhotoImport job = activeImport;
+        if (job != null && !job.journal) job.stopped = true;
+    }
+
+    @JavascriptInterface public boolean photoImportActive() {
+        return activeImport != null;
+    }
+
+    private void notifyOwner(String script) {
+        CustomMedia owner = currentOwner.get();
+        if (owner != null) owner.sink.script(script);
+    }
 
     CustomMedia(Activity owner, MediaLibrary.Callback callback) {
         activity = owner; sink = callback;
+        currentOwner = new java.lang.ref.WeakReference<>(this);
         pendingToken = owner.getSharedPreferences("album-media", 0).getString("pending", "");
-        if (!pendingToken.isEmpty()) busy.set(true);
+        if (!pendingToken.isEmpty() || activeImport != null) busy.set(true);
         else if (worker.getActiveCount() == 0 && worker.getQueue().isEmpty()) busy.set(false);
     }
 
@@ -71,7 +109,7 @@ public final class CustomMedia {
     private boolean claim() { return busy.compareAndSet(false, true); }
     private void error(String message) {
         busy.set(false);
-        sink.script("window.onAlbumMediaError && window.onAlbumMediaError(" + JSONObject.quote(message) + ")");
+        notifyOwner("window.onAlbumMediaError && window.onAlbumMediaError(" + JSONObject.quote(message) + ")");
     }
     private void launch(Intent intent, int code) {
         activity.runOnUiThread(() -> {
@@ -183,28 +221,51 @@ public final class CustomMedia {
     }
 
     private void importPhotos(String book, List<Uri> sources, int limit, String originals) {
-        List<File> created = new ArrayList<>();
         try {
             int selectionLimit = book != null && book.startsWith("day:") ? JOURNAL_PHOTO_LIMIT : ALBUM_PHOTO_LIMIT;
             if (book == null || sources.isEmpty() || sources.size() > selectionLimit)
                 throw new IOException("本次请选择 1 至 " + selectionLimit + " 张原片");
-            PhotoBatch batch = startBatch(originals);
-            JSONArray pages = new JSONArray(), skipped = new JSONArray();
+            activeImport = new PhotoImport(book, sources, limit, startBatch(originals));
+            copyNextBatch(activeImport);
+        } catch (Exception e) {
+            activeImport = null;
+            error("无法开始原片导入：" + e.getMessage());
+        }
+    }
+
+    private void copyNextBatch(PhotoImport job) {
+        List<File> created = new ArrayList<>();
+        try {
+            JSONArray pages = new JSONArray();
             MediaLibrary library = new MediaLibrary(activity, sink);
-            for (int i = 0; i < sources.size(); i++) {
-                Uri uri = sources.get(i);
-                sink.script("window.onAlbumMediaProgress(" + (i + 1) + "," + sources.size() + ")");
+            job.batch.nextBatch();
+            while (job.position < job.sources.size() && !job.stopped) {
+                int number = job.position + 1;
+                Uri uri = job.sources.get(job.position);
                 boolean valid = uri != null && "content".equals(uri.getScheme());
-                PhotoSource source = valid ? describePhoto(uri, i + 1) : new PhotoSource(i + 1);
+                PhotoSource source = valid ? describePhoto(uri, number) : new PhotoSource(number);
+                if (!job.journal && job.batch.needsCheckpoint(source.size)) break;
+                notifyOwner("window.onAlbumMediaProgress?.(" + number + "," + job.sources.size()
+                    + "," + job.saved + "," + !job.journal + ")");
                 String reason;
-                if (pages.length() >= limit) reason = "相册页数已满";
+                if (job.saved + pages.length() >= job.capacity) reason = "相册页数已满";
                 else if (!valid) reason = "文件地址不可用";
-                else if (batch.limit() == 0) reason = "本批已满 512 MB";
-                else reason = importPhoto(uri, source, batch, library, pages, created);
-                if (reason != null) skipped.put(new JSONObject().put("name", source.name).put("reason", reason));
+                else if (job.batch.limit() == 0) reason = "本批已满 512 MB";
+                else reason = importPhoto(uri, source, job.batch, library, pages, created);
+                if (reason != null) job.skipped.put(new JSONObject().put("name", source.name).put("reason", reason));
+                job.position++;
             }
-            emit(new JSONObject().put("type", "importPhotos").put("target", book).put("pages", pages).put("skipped", skipped), created);
-        } catch (Exception e) { for (File f : created) f.delete(); error("原图导入失败：" + e.getMessage()); }
+            job.more = !job.stopped && job.position < job.sources.size();
+            JSONObject result = new JSONObject().put("type", "importPhotos").put("target", job.book)
+                .put("pages", pages).put("savedBefore", job.saved).put("processed", job.position)
+                .put("selected", job.sources.size()).put("more", job.more).put("skipped", job.skipped);
+            emit(result, created);
+            job.saved += pages.length();
+        } catch (Exception e) {
+            for (File f : created) f.delete();
+            activeImport = null;
+            error("导入中断，已保存 " + job.saved + " 张。" + e.getMessage());
+        }
     }
 
     private String importPhoto(Uri uri, PhotoSource source, PhotoBatch batch, MediaLibrary library,
@@ -289,15 +350,27 @@ public final class CustomMedia {
         if (token == null || !token.equals(pendingToken)) return;
         worker.execute(() -> {
             try {
-                if (!token.equals(pendingToken)) return;
+                android.content.SharedPreferences prefs = activity.getSharedPreferences("album-media", 0);
+                if (!token.equals(prefs.getString("pending", ""))) return;
                 if (!keep) {
                     JSONArray ids = new JSONArray(activity.getSharedPreferences("album-media", 0).getString("created", "[]"));
                     for (int i = 0; i < ids.length(); i++) file(activity, ids.getString(i)).delete();
                 }
+                if (!prefs.edit().remove("pending").remove("created").commit())
+                    throw new IOException("无法保存导入进度");
                 resultFile(token).delete();
-                activity.getSharedPreferences("album-media", 0).edit().remove("pending").remove("created").commit();
-                pendingToken = ""; busy.set(false);
-            } catch (Exception e) { sink.script("window.onAlbumMediaError && window.onAlbumMediaError('视频操作收尾失败，请重启后重试')"); }
+                pendingToken = "";
+                PhotoImport job = activeImport;
+                if (keep && job != null && job.more) {
+                    copyNextBatch(job);
+                } else {
+                    activeImport = null;
+                    busy.set(false);
+                }
+            } catch (Exception e) {
+                activeImport = null;
+                notifyOwner("window.onAlbumMediaError?.('媒体操作收尾失败，请重新打开应用')");
+            }
         });
     }
 
@@ -395,7 +468,7 @@ public final class CustomMedia {
             if (!temp.renameTo(resultFile(token))) throw new IOException("无法保留导入结果");
             if (!activity.getSharedPreferences("album-media", 0).edit().putString("pending", token).putString("created", ids.toString()).commit()) throw new IOException("无法保留导入记录");
             pendingToken = token;
-            sink.script("window.onAlbumMediaResult && window.onAlbumMediaResult()");
+            notifyOwner("window.onAlbumMediaResult && window.onAlbumMediaResult()");
         } finally { temp.delete(); }
     }
 

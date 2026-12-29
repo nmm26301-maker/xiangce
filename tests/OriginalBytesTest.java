@@ -62,6 +62,24 @@ public final class OriginalBytesTest {
             check(batch.limit() == 5, "Skipped items consume no budget");
             batch.accept(batch.copy(new ByteArrayInputStream(new byte[5]), scratch, -1));
             check(batch.limit() == 0, "Smaller file fits after failures");
+            check(batch.needsCheckpoint(1), "Full byte budget triggers a save");
+            batch.nextBatch();
+            check(batch.duplicate(first), "Dedupe survives a checkpoint");
+            check(!batch.needsCheckpoint(-1), "Unknown sizes cannot stall an empty batch");
+            batch.accept(first);
+            check(batch.needsCheckpoint(6), "Carry oversized remainder into next batch");
+            check(!batch.needsCheckpoint(5), "Exact remaining capacity is accepted");
+            check(batch.needsCheckpoint(-1), "Reserve room for an unknown length original");
+            PhotoBatch queue = new PhotoBatch(false, AlbumArchive.MAX_TOTAL);
+            int checkpoints = 0;
+            for (int i = 0; i < 1000; i++) {
+                if (queue.needsCheckpoint(first.size)) {
+                    checkpoints++;
+                    queue.nextBatch();
+                }
+                queue.accept(first);
+            }
+            check(checkpoints == 9 && queue.needsCheckpoint(1), "1000 originals are saved in ten batches");
             PhotoBatch next = new PhotoBatch(true, source.length);
             next.remember(first.checksum, original);
             check(next.duplicate(first), "Same album duplicate");
