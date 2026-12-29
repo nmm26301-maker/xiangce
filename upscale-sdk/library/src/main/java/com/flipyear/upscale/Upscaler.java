@@ -93,6 +93,43 @@ public final class Upscaler implements AutoCloseable {
         return handle;
     }
     private void releaseNative(){if(cachedHandle!=0){NativeBridge.close(cachedHandle);cachedHandle=0;}}
+    /** One matched patch in the EXIF-corrected original and its neural output. Close after display. */
+    public static final class Preview implements AutoCloseable {
+        public final Bitmap before,after;
+        public final int left,top,sourceWidth,sourceHeight,scale;
+        public final Model model;
+        public final Backend backend;
+        Preview(Bitmap a,Bitmap b,Backend backend,Options options,int x,int y,int width,int height){
+            before=a;after=b;this.backend=backend;model=options.model;scale=options.scale;
+            left=x;top=y;sourceWidth=width;sourceHeight=height;
+        }
+        @Override public void close(){if(!before.isRecycled())before.recycle();if(!after.isRecycled())after.recycle();}
+    }
+    /** One local inference with context, without an output file. Normalized upright coordinates in [0,1]. */
+    public Preview preview(ContentResolver resolver,Uri source,float x,float y,Options options)
+            throws IOException,UpscaleException{
+        Objects.requireNonNull(resolver);Objects.requireNonNull(source);Objects.requireNonNull(options);
+        if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("Use a worker thread");
+        if(!(x>=0&&x<=1&&y>=0&&y<=1))throw new IllegalArgumentException("Preview coordinates must be 0..1");
+        if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires full-frame detection");
+        checkCancellation();
+        if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(resolver,source,options.scale));
+        synchronized(NATIVE_LOCK){
+            checkCancellation();
+            Backend b=options.backend==Backend.AUTO?(autoCpu?Backend.CPU:Backend.VULKAN):options.backend;
+            try{
+                try{return RegionPng.preview(resolver,source,x,y,options,b,acquire(options,b),this::checkCancellation);}
+                catch(UpscaleException e){
+                    releaseNative();
+                    if(options.backend!=Backend.AUTO||b!=Backend.VULKAN)throw e;
+                    checkCancellation();autoCpu=true;
+                    return RegionPng.preview(resolver,source,x,y,options,Backend.CPU,acquire(options,Backend.CPU),this::checkCancellation);
+                }
+            }catch(OutOfMemoryError e){releaseNative();throw new UpscaleException("Not enough memory for preview",e);}
+            catch(LinkageError e){throw new UpscaleException("Native SDK unavailable",e);}
+        }
+    }
+
     public static final class StreamResult {
         public final int width,height,scale;
         public final Backend backend;

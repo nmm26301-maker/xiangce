@@ -87,7 +87,7 @@ final class DetailCompare {
             finally{if(original!=null)original.recycle();if(enhanced!=null)enhanced.recycle();}
         });
     }
-    private static final class Split extends View{
+    static final class Split extends View{
         Bitmap before,after;float fraction=.5f;final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG|Paint.ANTI_ALIAS_FLAG);
         Split(Activity a){super(a);setBackgroundColor(0xff18241d);setContentDescription("左侧原图，右侧高清图，横向拖动比较");}
         void replace(Bitmap a,Bitmap b){if(before!=null)before.recycle();if(after!=null)after.recycle();before=a;after=b;invalidate();}

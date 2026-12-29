@@ -334,6 +334,7 @@ public final class CustomMedia {
             try{
                 JSONArray pages=new JSONArray(),skipped=new JSONArray();
                 HashSet<String> seen=new HashSet<>();
+                List<String> submittedRows=new ArrayList<>();
                 for(int i=0;i<items.length();i++){
                     JSONObject entry=items.getJSONObject(i);
                     String token=entry.optString("token"),date=entry.optString("date"),name=entry.optString("name");
@@ -343,6 +344,8 @@ public final class CustomMedia {
                         File staged=AiUpscaleActivity.staged(activity,token);
                         if(!staged.isFile())throw new IOException("临时副本已失效");
                         pages.put(copyEnhanced(staged,name,date,created));
+                        String row=entry.optString("checkpoint");
+                        if(row.matches("[0-9a-f-]{36}"))submittedRows.add(row);
                     }catch(Exception problem){
                         while(created.size()>before)created.remove(created.size()-1).delete();
                         skipped.put(new JSONObject().put("name",name).put("reason","PNG 未能保存或校验失败"));
@@ -352,7 +355,7 @@ public final class CustomMedia {
                 JSONObject payload=new JSONObject().put("type","importPhotos").put("target",book)
                     .put("pages",pages).put("selected",items.length()).put("processed",items.length())
                     .put("savedBefore",0).put("more",false).put("skipped",skipped).put("aiCopies",true);
-                emit(payload,created);
+                emit(payload,created,submittedRows);
             }catch(Exception|OutOfMemoryError e){
                 for(File file:created)file.delete();
                 error("高清副本未能导入："+e.getMessage());
@@ -434,7 +437,9 @@ public final class CustomMedia {
                     JSONArray ids = new JSONArray(activity.getSharedPreferences("album-media", 0).getString("created", "[]"));
                     for (int i = 0; i < ids.length(); i++) file(activity, ids.getString(i)).delete();
                 }
-                if (!prefs.edit().remove("pending").remove("created").commit())
+                android.content.SharedPreferences.Editor completion=prefs.edit().remove("pending").remove("created");
+                new BatchCheckpoint(activity).acknowledge(completion,keep);
+                if (!completion.commit())
                     throw new IOException("无法保存导入进度");
                 resultFile(token).delete();
                 pendingToken = "";
@@ -537,6 +542,9 @@ public final class CustomMedia {
     }
 
     private void emit(JSONObject result, List<File> created) throws Exception {
+        emit(result,created,Collections.emptyList());
+    }
+    private void emit(JSONObject result,List<File> created,List<String> submittedRows)throws Exception {
         String token = UUID.randomUUID().toString(); JSONArray ids = new JSONArray();
         for (File f : created) ids.put(f.getName().substring(0, f.getName().length() - 4));
         result.put("token", token).put("created", ids);
@@ -544,7 +552,9 @@ public final class CustomMedia {
         try {
             try (FileOutputStream out = new FileOutputStream(temp)) { out.write(result.toString().getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
             if (!temp.renameTo(resultFile(token))) throw new IOException("无法保留导入结果");
-            if (!activity.getSharedPreferences("album-media", 0).edit().putString("pending", token).putString("created", ids.toString()).commit()) throw new IOException("无法保留导入记录");
+            android.content.SharedPreferences.Editor pending=activity.getSharedPreferences("album-media",0).edit().putString("pending",token).putString("created",ids.toString());
+            BatchCheckpoint.submitted(pending,submittedRows);
+            if(!pending.commit())throw new IOException("无法保留导入记录");
             pendingToken = token;
             notifyOwner("window.onAlbumMediaResult && window.onAlbumMediaResult()");
         } finally { temp.delete(); }

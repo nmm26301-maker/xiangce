@@ -1,6 +1,30 @@
-# FlipYear Upscale Android SDK 1.4.0
+# FlipYear Upscale Android SDK 1.5.0
 
 独立的 Android AAR 图片超分辨率开发库。真实使用 Real-ESRGAN 模型，不调用任何付费接口，运行时不需要网络权限。可接入 FlipYear 或其他 Android 原生应用。
+
+## 1.5.0 局部试算
+
+在工作线程调用。坐标按校正方向后的原图归一化，左上角为 0,0，右下角为 1,1。示例试算照片中心，使用完毕后同时释放两张位图。
+
+```java
+try (Upscaler sdk = new Upscaler(context);
+     Upscaler.Preview sample = sdk.preview(context.getContentResolver(), uri,
+         0.5f, 0.5f, Upscaler.Options.automatic(2))) {
+    int width = sample.after.getWidth();
+    int height = sample.after.getHeight();
+    // 在这里使用 sample.before 和 sample.after。跨线程显示时需在界面释放后再关闭 sample。
+}
+```
+
+- 只计算一个带周边像素的区块，不写文件。left、top 为原图区块左上角像素坐标，sourceWidth、sourceHeight 为方向校正后全图尺寸。model、backend 和 scale 表示实际模型、后端及倍数。
+- 使用支持区域解码且可重复打开的原图。自动模式另取中心样本判断模型。局部边界和硬件可能使结果与整图略有差异。人像模式依赖全图检测，不能试算。宿主的缩小输入选项也不启用试算。
+- 在 FlipYear 单张页选择先试一小块，点选上图位置，拖动下图分界线对比。确认后再处理整张。
+
+### FlipYear 2.16.4 批量任务
+
+批量页可暂停和继续，暂停在区块之间生效，保持页面打开。重新进入可点恢复上次选择，仅记录最近一批，最多 50 张。记录保存在应用私有空间，含原图标识、文件名、来源和参数，可自行清除。手机文件授权失效后需要重新选择。跨次恢复时未完成的照片从头计算。
+
+手机相册保存成功后移出清单。写入时意外中断的照片默认不勾选，先检查是否已有副本。保存到 FlipYear 的照片在相册确认接收后移出清单，回滚或缺失的项目保留。批量页面和记录管理由宿主实现，独立 AAR 提供图像处理接口。
 
 ## 版本范围
 
@@ -15,10 +39,10 @@
 
 ## 接入
 
-把 `FlipYear-Upscale-SDK-1.4.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
+把 `FlipYear-Upscale-SDK-1.5.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
 
 ```groovy
-implementation files('libs/FlipYear-Upscale-SDK-1.4.0.aar')
+implementation files('libs/FlipYear-Upscale-SDK-1.5.0.aar')
 ```
 
 独立 AAR 不要求宿主额外依赖、联网权限或云端 API。宿主 minSdk 必须至少 26。若宿主设置了 abiFilters，请包含实际目标 ABI。不要将同一个 SDK 重复引用。
@@ -53,7 +77,7 @@ new Upscaler.Options(
 ```
 缩放倍率 1、2、4；tile 32~160；CPU 线程 1~8；最大结果像素 1~64,000,000。实际内存保护可能进一步限制输出。CPU 推理较慢，大照片应优先 1 倍修复/2 倍或降低待处理尺寸。透明通道按原图最近邻保留；RGB 神经网络输出按 sRGB 解释。批量处理按顺序提交，单次最多 8 个等待任务，宿主应逐张释放输出 Bitmap。
 
-## FlipYear 2.16.3 实际接入
+## FlipYear 2.16.4 实际接入
 
 相册照片详情页已新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；可选择模型、倍率、原始或省内存输入，处理方式，显示进度和取消按钮。用户确认后可另存至同一本相册（独立记录）或手机相册；原片及现有记录保留。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
 
@@ -67,7 +91,7 @@ new Upscaler.Options(
 4. 将各 ABI 的 jni/<abi>/libflipyear_upscale.so 放入 APK 的 lib/<abi>/ 下，使用不压缩方式、16KB 对齐后签名。
 5. 继续使用原 FlipYear 签名、包名及版本管理方式；不要改动原片文件或原有数据库记录。
 
-上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.3 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
+上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.4 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
 
 ## 可复现构建
 

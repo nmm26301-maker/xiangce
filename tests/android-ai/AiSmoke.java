@@ -103,6 +103,33 @@ public final class AiSmoke extends Instrumentation {
         }finally{noise.recycle();a.bitmap.recycle();src.delete();dst.delete();}
         android.util.Log.i("FlipYearAiSmoke","AUTO_PATCH_PASS graphic, noise, flat, magnification, native corner crop, parity");
     }
+    private void previewTest(Upscaler sdk)throws Exception{
+        Bitmap input=Bitmap.createBitmap(131,91,Bitmap.Config.ARGB_8888);
+        Random r=new Random(312);
+        for(int y=0;y<91;y++)for(int x=0;x<131;x++)input.setPixel(x,y,0xff000000|(95+r.nextInt(66))*65793);
+        File src=scratch(".png");ContentResolver cr=getTargetContext().getContentResolver();Uri uri=Uri.fromFile(src);
+        try{
+            try(FileOutputStream out=new FileOutputStream(src)){input.compress(Bitmap.CompressFormat.PNG,100,out);}
+            Upscaler.Options opt=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000L,25);
+            Upscaler.Result full=sdk.enhance(input,opt,null);int loads=sdk.modelLoadCount();
+            Upscaler.Preview patch=sdk.preview(cr,uri,1f,1f,opt);
+            try{
+                int w=patch.before.getWidth(),h=patch.before.getHeight();
+                require(patch.left+w==131&&patch.top+h==91&&(patch.left&1)==0&&(patch.top&1)==0,"edge alignment");
+                require(patch.before.getPixel(w-1,h-1)==input.getPixel(130,90),"source edge");
+                int[] ref=new int[w*h];full.bitmap.getPixels(ref,0,w,patch.left,patch.top,w,h);
+                double diff=mse(ref,pixels(patch.after));require(diff<1.0,"patch parity "+diff);
+                require(loads==sdk.modelLoadCount(),"preview weights reused");
+            }finally{patch.close();full.bitmap.recycle();}
+            require(patch.before.isRecycled()&&patch.after.isRecycled(),"patch release");
+            boolean invalid=false;try{sdk.preview(cr,uri,Float.NaN,0f,opt);}catch(IllegalArgumentException ex){invalid=true;}
+            require(invalid,"invalid coordinate");
+            try(Upscaler.Preview fast=sdk.preview(cr,uri,.5f,.5f,new Upscaler.Options(Upscaler.Model.FAST_PHOTO,Upscaler.Backend.CPU,2,32,2,100000L))){
+                require(fast.after.getWidth()==64&&fast.after.getHeight()==64,"2x tile scale");
+            }
+        }finally{input.recycle();src.delete();}
+        android.util.Log.i("FlipYearAiSmoke","TILE_PREVIEW_PASS edge parity, reuse, release, 2x");
+    }
     private void albumTest(Bitmap input)throws Exception{
         String pkg=getTargetContext().getPackageName();
         Activity owner=startActivitySync(new Intent().setClassName(pkg,pkg+".AiBatchActivity")
@@ -122,13 +149,22 @@ public final class AiSmoke extends Instrumentation {
             java.lang.reflect.Method batch=cls.getDeclaredMethod("importEnhancedBatch",String.class,String.class);batch.setAccessible(true);
             java.lang.reflect.Method ack=cls.getMethod("finishResult",String.class,boolean.class);
             java.lang.reflect.Method busy=cls.getDeclaredMethod("aiMediaBusy");busy.setAccessible(true);
+            Class<?> queueType=cl.loadClass(pkg+".BatchCheckpoint");
+            java.lang.reflect.Constructor<?> qc=queueType.getDeclaredConstructor(android.content.Context.class);qc.setAccessible(true);
+            Object checkpoint=qc.newInstance(owner);
+            java.lang.reflect.Method startQueue=queueType.getDeclaredMethod("start",JSONObject.class);startQueue.setAccessible(true);
+            android.content.SharedPreferences prefs=owner.getSharedPreferences("album-media",0);
             for(boolean keep:new boolean[]{false,true}){
+                JSONArray rows=new JSONArray();
                 JSONArray list=new JSONArray();
                 for(int n=0;n<3;n++){
                     String token=UUID.randomUUID().toString();
                     if(n!=1)try(FileOutputStream out=new FileOutputStream(new File(dir,token+".png"))){out.write(original);}
-                    list.put(new JSONObject().put("token",token).put("name","Photo"+n+".png").put("date","2025-01-02"));
+                    String row=UUID.randomUUID().toString();
+                    rows.put(new JSONObject().put("key",row).put("id","device-"+(n+1)).put("name","Photo"+n+".png"));
+                    list.put(new JSONObject().put("checkpoint",row).put("token",token).put("name","Photo"+n+".png").put("date","2025-01-02"));
                 }
+                startQueue.invoke(checkpoint,new JSONObject().put("rows",rows).put("book","test"));
                 batch.invoke(media,"test",list.toString());
                 String token="";
                 for(int i=0;i<200;i++){token=owner.getSharedPreferences("album-media",0).getString("pending","");if(!token.isEmpty())break;Thread.sleep(30);}
@@ -141,6 +177,9 @@ public final class AiSmoke extends Instrumentation {
                 ack.invoke(media,token,keep);
                 for(int i=0;i<200&&(Boolean)busy.invoke(media);i++)Thread.sleep(30);
                 require(!(Boolean)busy.invoke(media)&&!manifest.exists(),"transaction cleared");
+                JSONArray remaining=new JSONObject(prefs.getString("aiQueueV1","")).getJSONArray("rows");
+                require(remaining.length()==(keep?1:3),"unconfirmed or rolled back");
+                if(keep)require(remaining.getJSONObject(0).getString("key").equals(rows.getJSONObject(1).getString("key")),"wrong remaining item");
                 for(int i=0;i<2;i++){
                     File file=new File(storage,pages.getJSONObject(i).getString("originalId")+".bin");
                     require(file.exists()==keep,"commit/rollback mismatch");
@@ -148,6 +187,17 @@ public final class AiSmoke extends Instrumentation {
                 }
                 require(Arrays.equals(original,java.nio.file.Files.readAllBytes(old.toPath())),"original changed");
             }
+            String key=new JSONObject(prefs.getString("aiQueueV1","")).getJSONArray("rows").getJSONObject(0).getString("key");
+            java.lang.reflect.Method restore=owner.getClass().getDeclaredMethod("restoreQueue");restore.setAccessible(true);
+            java.lang.reflect.Method count=owner.getClass().getDeclaredMethod("selectedCount");count.setAccessible(true);
+            Runnable reload=()->{try{restore.invoke(owner);}catch(Exception e){throw new RuntimeException(e);}};
+            runOnMainSync(reload);require((Integer)count.invoke(owner)==1,"restore selected");
+            java.lang.reflect.Method writing=queueType.getDeclaredMethod("beforePublish",String.class);writing.setAccessible(true);
+            writing.invoke(checkpoint,key);require(key.equals(prefs.getString("aiWritingV1","")),"missing write marker");
+            runOnMainSync(reload);require((Integer)count.invoke(owner)==0,"unconfirmed write auto-selected");
+            java.lang.reflect.Method done=queueType.getDeclaredMethod("completePhone",String.class,boolean.class);done.setAccessible(true);
+            done.invoke(qc.newInstance(owner),key,true);require(!prefs.contains("aiQueueV1")&&!prefs.contains("aiWritingV1"),"queue not cleared");
+            android.util.Log.i("FlipYearAiSmoke","CHECKPOINT_PASS reload, rollback, failed item, ambiguous publication, pruning");
             android.util.Log.i("FlipYearAiSmoke","BATCH_COMMIT_PASS launch, missing item isolation, commit, rollback, original bytes");
         }finally{old.delete();runOnMainSync(owner::finish);}
     }
@@ -176,6 +226,7 @@ public final class AiSmoke extends Instrumentation {
             }finally{denoise.bitmap.recycle();}
             streaming(sdk,input);
             automatic(sdk,input);
+            previewTest(sdk);
             albumTest(input);
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{

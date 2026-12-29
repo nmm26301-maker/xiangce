@@ -31,7 +31,12 @@ public final class AiBatchActivity extends Activity {
     private final ArrayList<Integer> rooms=new ArrayList<>();
     private final Map<String,String> dates=new HashMap<>();
     private Spinner destination;
-    private boolean exitAfterStop;
+    private boolean exitAfterStop,restored;
+    private BatchCheckpoint checkpoint;
+    private Button resume,forget,pause;
+    private final Object pauseLock=new Object();
+    private volatile boolean paused;
+    private int restoredCount;
     private static final int PICK=340,TREE=341,LIMIT=50,LIST_LIMIT=200;
     private final ArrayList<Item> items=new ArrayList<>();
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->new Thread(r,"FlipYear-AI-Batch"));
@@ -40,7 +45,8 @@ public final class AiBatchActivity extends Activity {
     private volatile boolean stopped,destroyed;private volatile Thread running;
     private boolean busy;private Uri tree;
     private static final class Item {
-        final String id,name,hash;final long bytes;final Uri uri;boolean selected;
+        final String key=UUID.randomUUID().toString();
+        final String id,name,hash;final long bytes;final Uri uri;boolean selected,verify;
         Item(String id,String name,String hash,long bytes,Uri uri,boolean selected){this.id=id;this.name=name;this.hash=hash;this.bytes=bytes;this.uri=uri;this.selected=selected;}
     }
     @Override public void onCreate(Bundle state){
@@ -69,7 +75,7 @@ public final class AiBatchActivity extends Activity {
                 }
             }
         }catch(Exception ignored){}
-        build();refresh();
+        checkpoint=new BatchCheckpoint(this);build();refresh();
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5);}
     private TextView text(String s,int size){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(0xff26392e);return v;}
@@ -82,8 +88,17 @@ public final class AiBatchActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(18),dp(12),dp(18),dp(22));root.setBackgroundColor(0xfff7f5ef);
         LinearLayout head=new LinearLayout(this);Button back=button("返回");back.setOnClickListener(v->onBackPressed());head.addView(back);TextView title=text("批量 AI 高清化",23);title.setPadding(dp(10),dp(10),0,0);head.addView(title);root.addView(head);
         root.addView(text("原像素分块处理，逐张保存新 PNG，不替换原片。每批最多 50 张。",13));
+        LinearLayout saved=new LinearLayout(this);
+        resume=button("恢复上次选择");resume.setOnClickListener(v->restoreQueue());
+        forget=button("清除记录");forget.setOnClickListener(v->new AlertDialog.Builder(this)
+            .setMessage("清除这批未完成任务的记录？已保存的照片和原片都会保留。")
+            .setNegativeButton("返回",null).setPositiveButton("清除",(d,w)->{
+                if(checkpoint.clear()){restored=false;refresh();status.setText("已清除任务记录。");}
+                else status.setText("无法清除任务记录。");
+            }).show());
+        saved.addView(resume,new LinearLayout.LayoutParams(0,dp(48),2));saved.addView(forget,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(saved);
         LinearLayout buttons=new LinearLayout(this);pick=button("选择手机照片");pick.setOnClickListener(v->pick());buttons.addView(pick,new LinearLayout.LayoutParams(0,dp(52),1));
-        all=button("选择前 50 张");all.setOnClickListener(v->{boolean clear=selectedCount()>0;int n=0;for(Item i:items)i.selected=!clear&&n++<LIMIT;refresh();});buttons.addView(all,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(buttons);
+        all=button("选择前 50 张");all.setOnClickListener(v->{boolean clear=selectedCount()>0;int n=0;for(Item i:items)i.selected=!clear&&!i.verify&&n++<LIMIT;refresh();});buttons.addView(all,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(buttons);
         count=text("",14);root.addView(count);
         ScrollView photos=new ScrollView(this);list=new LinearLayout(this);list.setOrientation(1);photos.addView(list);root.addView(photos,new LinearLayout.LayoutParams(-1,dp(220)));
         destination=spinner(root,"保存到",targets.toArray(new String[0]));
@@ -98,15 +113,21 @@ public final class AiBatchActivity extends Activity {
         status=text("请选择待处理照片。",14);root.addView(status);
         overall=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);overall.setMax(100);root.addView(overall,new LinearLayout.LayoutParams(-1,dp(12)));
         photo=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);photo.setMax(100);root.addView(photo,new LinearLayout.LayoutParams(-1,dp(12)));
-        LinearLayout controls=new LinearLayout(this);start=button("开始批量处理");start.setOnClickListener(v->begin());stop=button("停止");stop.setOnClickListener(v->cancel());controls.addView(start,new LinearLayout.LayoutParams(0,dp(52),2));controls.addView(stop,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(controls);
+        LinearLayout controls=new LinearLayout(this);start=button("开始批量处理");start.setOnClickListener(v->begin());pause=button("暂停");pause.setOnClickListener(v->togglePause());
+        stop=button("停止");stop.setOnClickListener(v->cancel());controls.addView(start,new LinearLayout.LayoutParams(0,dp(52),2));
+        controls.addView(pause,new LinearLayout.LayoutParams(0,dp(52),1));controls.addView(stop,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(controls);
         root.addView(text("手机副本保存在 Pictures/FlipYear/AI。选择 FlipYear 相册时，处理结束后返回并导入成功的副本。",12));
         log=text("",12);root.addView(log);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(root);setContentView(scroll);
     }
     private int selectedCount(){int n=0;for(Item i:items)if(i.selected)n++;return n;}
     private void refresh(){
+        JSONObject data=checkpoint.read();
+        boolean visible=data!=null&&!busy;
+        resume.setVisibility(visible?View.VISIBLE:View.GONE);forget.setVisibility(visible?View.VISIBLE:View.GONE);
+        if(visible)resume.setText("恢复上次选择 · "+data.optJSONArray("rows").length()+" 张");
         list.removeAllViews();int index=0;
-        for(Item i:items){CheckBox box=new CheckBox(this);box.setSingleLine(true);box.setText((++index)+"  "+i.name);box.setChecked(i.selected);box.setEnabled(!busy);
+        for(Item i:items){CheckBox box=new CheckBox(this);box.setSingleLine(true);box.setText((++index)+"  "+(i.verify?"待核对 · ":"")+i.name);box.setChecked(i.selected);box.setEnabled(!busy);
             box.setOnCheckedChangeListener((b,checked)->{if(checked&&!i.selected&&selectedCount()>=LIMIT){b.setChecked(false);Toast.makeText(this,"每批最多 50 张",Toast.LENGTH_SHORT).show();return;}i.selected=checked;controls();});
             list.addView(box,new LinearLayout.LayoutParams(-1,dp(44)));
         }
@@ -114,6 +135,7 @@ public final class AiBatchActivity extends Activity {
     }
     private void controls(){
         count.setText("已选 "+selectedCount()+" / "+items.size()+" 张");pick.setEnabled(!busy);all.setEnabled(!busy&&!items.isEmpty());all.setText(selectedCount()>0?"取消全选":"选择前 50 张");
+        pause.setEnabled(busy&&!stopped);pause.setText(paused?"继续":"暂停");
         destination.setEnabled(!busy);start.setEnabled(!busy&&selectedCount()>0);stop.setEnabled(busy&&!stopped);mode.setEnabled(!busy);scale.setEnabled(!busy&&mode.getSelectedItemPosition()!=4);noise.setEnabled(!busy&&mode.getSelectedItemPosition()==4);backend.setEnabled(!busy);
     }
     private void pick(){
@@ -126,8 +148,8 @@ public final class AiBatchActivity extends Activity {
     }
     private void addUri(Uri u){
         if(u==null||!"content".equals(u.getScheme()))return;
+        for(Item i:items)if(u.equals(i.uri)){if(!i.selected&&selectedCount()<LIMIT)i.selected=true;return;}
         if(items.size()>=LIST_LIMIT){int last=items.size()-1;while(last>=0&&(items.get(last).selected||items.get(last).uri!=null))last--;if(last<0)return;items.remove(last);}
-        for(Item i:items)if(u.equals(i.uri))return;
         items.add(new Item("",displayName(u),"",0,u,selectedCount()<LIMIT));
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -135,7 +157,55 @@ public final class AiBatchActivity extends Activity {
         if(request==PICK){if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++)addUri(data.getClipData().getItemAt(i).getUri());}else addUri(data.getData());refresh();}
         if(request==TREE&&data.getData()!=null){tree=data.getData();begin();}
     }
+    private void restoreQueue(){
+        if(busy)return;
+        JSONObject job=checkpoint.read();if(job==null){refresh();return;}
+        int pos=bookIds.indexOf(job.optString("book"));
+        if(pos<0){status.setText("上次的目标相册已满或已移除，请先腾出页数或清除记录。");return;}
+        JSONArray rows=job.optJSONArray("rows");
+        String uncertain=checkpoint.uncertain();ArrayList<Item> recovered=new ArrayList<>();
+        boolean check=false;
+        for(int i=0;i<rows.length();i++){
+            JSONObject r=rows.optJSONObject(i);if(r==null)continue;
+            String id=r.optString("id"),u=r.optString("uri"),name=r.optString("name","FlipYear");
+            Uri uri=u.isEmpty()?null:Uri.parse(u);
+            if(uri==null&&!(AlbumArchive.photoId(id)||id.matches("device-[1-9][0-9]{0,18}")))continue;
+            if(uri!=null&&!"content".equals(uri.getScheme()))continue;
+            boolean verify=!uncertain.isEmpty()&&uncertain.equals(r.optString("key"));check|=verify;
+            if(!id.isEmpty())dates.put(id,r.optString("date"));
+            Item item=new Item(id,name,r.optString("hash"),r.optLong("bytes"),uri,!verify);item.verify=verify;recovered.add(item);
+        }
+        if(recovered.isEmpty()){status.setText("任务记录不可用，请重新选择照片。");return;}
+        items.clear();items.addAll(recovered);destination.setSelection(pos);
+        mode.setSelection(Math.max(0,Math.min(5,job.optInt("mode"))));
+        scale.setSelection(Math.max(0,Math.min(2,job.optInt("scale"))));
+        noise.setSelection(Math.max(0,Math.min(3,job.optInt("noise",1))));
+        backend.setSelection(job.optInt("backend")==1?1:0);
+        restored=true;restoredCount=recovered.size();refresh();
+        String hint=check?"有一张写入状态待核对，已取消勾选。请先检查手机相册。":"请确认参数后开始，未完成的照片将从头处理。";
+        status.setText("已恢复 "+recovered.size()+" 项。"+hint+" 手机文件如需授权，请重新选择。");
+    }
+    private void togglePause(){
+        if(!busy||stopped)return;
+        synchronized(pauseLock){paused=!paused;pauseLock.notifyAll();}
+        pause.setText(paused?"继续":"暂停");
+        status.setText(paused?"将在当前区块处理完后暂停，保持页面打开即可继续。":"正在继续处理…");
+    }
+    private void awaitRunning(){
+        synchronized(pauseLock){
+            while(paused&&!stopped)try{pauseLock.wait();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new CancellationException();}
+        }
+        if(stopped||Thread.currentThread().isInterrupted())throw new CancellationException();
+    }
     private void begin(){
+        if(busy||selectedCount()==0)return;
+        if(checkpoint.hasWork()&&(!restored||selectedCount()<restoredCount)){
+            new AlertDialog.Builder(this).setMessage("开始本批会替换之前的未完成任务记录，原片和已保存的副本不会改变。")
+                .setNegativeButton("返回",null).setPositiveButton("开始本批",(d,w)->beginConfirmed()).show();return;
+        }
+        beginConfirmed();
+    }
+    private void beginConfirmed(){
         if(busy||selectedCount()==0)return;
         final int position=Math.max(0,destination.getSelectedItemPosition());
         final String book=bookIds.get(position);final boolean album=!book.isEmpty();
@@ -144,29 +214,41 @@ public final class AiBatchActivity extends Activity {
         final ArrayList<Item> selected=new ArrayList<>();for(Item item:items)if(item.selected&&selected.size()<LIMIT)selected.add(item);
         final Upscaler.Model selectedModel=new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.GENTLE_PHOTO,Upscaler.Model.PHOTO,Upscaler.Model.ANIME,Upscaler.Model.DENOISE,Upscaler.Model.AUTO_SELECT}[mode.getSelectedItemPosition()];
         final int factor=selectedModel==Upscaler.Model.DENOISE?1:new int[]{1,2,4}[scale.getSelectedItemPosition()];
-        final int sigma=new int[]{10,25,50,75}[noise.getSelectedItemPosition()];final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
+        final int sigma=selectedModel==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[noise.getSelectedItemPosition()]:25;final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         final Upscaler.Options options=new Upscaler.Options(selectedModel,use,factor,96,4,64_000_000L,sigma);
-        stopped=false;busy=true;overall.setProgress(0);photo.setProgress(0);log.setText("");refresh();status.setText("准备处理 "+selected.size()+" 张照片…");
+        final JSONObject job=new JSONObject();
+        try{
+            JSONArray rows=new JSONArray();
+            for(Item item:selected)rows.put(new JSONObject().put("key",item.key).put("id",item.id)
+                .put("name",item.name).put("hash",item.hash).put("bytes",item.bytes)
+                .put("uri",item.uri==null?"":item.uri.toString()).put("date",dates.get(item.id)));
+            job.put("rows",rows).put("book",book).put("mode",mode.getSelectedItemPosition())
+                .put("scale",scale.getSelectedItemPosition()).put("noise",noise.getSelectedItemPosition())
+                .put("backend",backend.getSelectedItemPosition());
+        }catch(Exception error){status.setText("无法准备任务清单");return;}
+        restored=false;paused=false;stopped=false;busy=true;overall.setProgress(0);photo.setProgress(0);log.setText("");refresh();status.setText("准备处理 "+selected.size()+" 张照片…");
         worker.execute(()->{
+            try{checkpoint.start(job);}
+            catch(IOException e){runOnUiThread(()->{if(!destroyed){busy=false;refresh();status.setText(shortMessage(e));}});return;}
             JSONArray manifest=new JSONArray();int success=0,failed=0,completed=0;running=Thread.currentThread();
             try(Upscaler sdk=new Upscaler(this)){
                 for(Item item:selected){
                     if(stopped)break;int ordinal=completed+1;File staged=null;
                     try{
-                        Uri source=item.uri;
+                        awaitRunning();Uri source=item.uri;
                         if(source==null){if(AlbumArchive.photoId(item.id)&&item.bytes>0&&!item.hash.isEmpty())OriginalBytes.verify(CustomMedia.file(this,item.id),item.bytes,item.hash);source=OriginalMedia.photoUri(this,item.id);}
                         String token=UUID.randomUUID().toString();staged=AiUpscaleActivity.staged(this,token);
                         Upscaler.StreamResult result=sdk.enhanceToPng(getContentResolver(),source,staged,options,(done,total,actual)->{
-                            if(stopped)throw new CancellationException();
-                            if(done==0||done==total||done%4==0)runOnUiThread(()->{if(!destroyed){photo.setProgress((int)(100L*done/total));status.setText("第 "+ordinal+" / "+selected.size()+" 张 · "+actual+" · "+done+" / "+total+" 区块");}});
+                            awaitRunning();
+                            if(done==0||done==total||done%4==0)runOnUiThread(()->{if(!destroyed&&!paused&&!stopped){photo.setProgress((int)(100L*done/total));status.setText("第 "+ordinal+" / "+selected.size()+" 张 · "+actual+" · "+done+" / "+total+" 区块");}});
                         });
-                        if(stopped)throw new CancellationException();
+                        awaitRunning();
                         if(staged.length()<=0||staged.length()>AlbumArchive.MAX_VIDEO)throw new IOException("PNG 超出安全容量");
                         String filename=fileName(item.name,factor);
                         if(album){
-                            manifest.put(new JSONObject().put("name",filename).put("date",dates.get(item.id)).put("token",token));
+                            manifest.put(new JSONObject().put("checkpoint",item.key).put("name",filename).put("date",dates.get(item.id)).put("token",token));
                             staged=null;
-                        }else save(staged,filename);
+                        }else save(staged,filename,item.key);
                         success++;
                         runOnUiThread(()->item.selected=false);
                         report(item.name+(album?" · 待导入 ":" · 已保存 ")+result.width+" × "+result.height+" · "+AiUpscaleActivity.modelName(result.model));
@@ -177,7 +259,7 @@ public final class AiBatchActivity extends Activity {
                     final int done=completed;runOnUiThread(()->{if(!destroyed){overall.setProgress(100*done/selected.size());photo.setProgress(0);}});
                 }
             }finally{
-                running=null;Thread.interrupted();final int ok=success,bad=failed,done=completed;final boolean interrupted=stopped;
+                running=null;paused=false;Thread.interrupted();final int ok=success,bad=failed,done=completed;final boolean interrupted=stopped;
                 runOnUiThread(()->{
                     if(destroyed){
                         for(int k=0;k<manifest.length();k++)try{AiUpscaleActivity.staged(this,manifest.getJSONObject(k).getString("token")).delete();}catch(Exception ignored){}
@@ -189,7 +271,7 @@ public final class AiBatchActivity extends Activity {
                         finish();return;
                     }
                     if(exitAfterStop){finish();return;}
-                    if(!destroyed){busy=false;status.setText((interrupted?"已停止":"批量完成")+" · 成功 "+ok+" 张 · 失败 "+bad+" 张 · 未处理 "+(selected.size()-done)+" 张");refresh();}});
+                    if(!destroyed){busy=false;restored=true;restoredCount=selected.size()-ok;status.setText((interrupted?"已停止":"批量完成")+" · 成功 "+ok+" 张 · 失败 "+bad+" 张 · 未处理 "+(selected.size()-done)+" 张");refresh();}});
             }
         });
     }
@@ -199,9 +281,10 @@ public final class AiBatchActivity extends Activity {
         String stem=name.replaceAll("[^\\p{L}\\p{N}._-]","_");int dot=stem.lastIndexOf('.');if(dot>0)stem=stem.substring(0,dot);if(stem.length()>60)stem=stem.substring(0,60);
         return (stem.isEmpty()?"FlipYear":stem)+"_AI_"+scale+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+"_"+UUID.randomUUID().toString().substring(0,8)+".png";
     }
-    private void save(File staged,String name)throws IOException{
-        Uri destination=null;boolean success=false;
+    private void save(File staged,String name,String key)throws IOException{
+        Uri destination=null;boolean success=false,tracked=false;
         try{
+            checkpoint.beforePublish(key);tracked=true;
             if(Build.VERSION.SDK_INT>=29){
                 ContentValues values=new ContentValues();values.put(MediaStore.Images.Media.DISPLAY_NAME,name);values.put(MediaStore.Images.Media.MIME_TYPE,"image/png");values.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/FlipYear/AI");values.put(MediaStore.Images.Media.IS_PENDING,1);
                 destination=getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
@@ -218,9 +301,12 @@ public final class AiBatchActivity extends Activity {
             if(stopped)throw new CancellationException();
             if(Build.VERSION.SDK_INT>=29){ContentValues done=new ContentValues();done.put(MediaStore.Images.Media.IS_PENDING,0);if(getContentResolver().update(destination,done,null,null)!=1)throw new IOException("提交失败");}
             success=true;
-        }finally{if(!success&&destination!=null)try{if(Build.VERSION.SDK_INT>=29)getContentResolver().delete(destination,null,null);else DocumentsContract.deleteDocument(getContentResolver(),destination);}catch(Exception ignored){}}
+        }finally{
+            if(!success&&destination!=null)try{if(Build.VERSION.SDK_INT>=29)getContentResolver().delete(destination,null,null);else DocumentsContract.deleteDocument(getContentResolver(),destination);}catch(Exception ignored){}
+            if(tracked)checkpoint.completePhone(key,success);
+        }
     }
-    private void cancel(){stopped=true;Thread t=running;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，已经保存的照片将保留…");}
+    private void cancel(){stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}pause.setEnabled(false);Thread t=running;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，已经保存的照片将保留…");}
     @Override public void onBackPressed(){if(!busy){super.onBackPressed();return;}new AlertDialog.Builder(this).setMessage("停止当前批次并返回？已处理的照片将按所选位置保存。").setNegativeButton("继续",null).setPositiveButton("停止并返回",(d,w)->{exitAfterStop=true;cancel();}).show();}
-    @Override protected void onDestroy(){destroyed=true;stopped=true;Thread t=running;if(t!=null)t.interrupt();worker.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){destroyed=true;stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}Thread t=running;if(t!=null)t.interrupt();worker.shutdown();super.onDestroy();}
 }

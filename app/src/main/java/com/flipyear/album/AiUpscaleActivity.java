@@ -43,6 +43,8 @@ public final class AiUpscaleActivity extends Activity {
     private LinearLayout noiseField;
     private Button start, stop, compare, saveAlbum, savePhone, detail;
     private DetailCompare detailDialog;
+    private TrialDialog trialDialog;
+    private Button trial;
     private ImageView image;
     private ProgressBar progress;
     private Bitmap beforePreview, afterPreview;
@@ -111,6 +113,7 @@ public final class AiUpscaleActivity extends Activity {
         status=text("准备中",14);status.setPadding(0,dp(12),0,dp(8));root.addView(status);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setVisibility(View.GONE);
         root.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
+        trial=button("先试一小块");trial.setEnabled(false);trial.setOnClickListener(v->trial());root.addView(trial);
         LinearLayout controls=new LinearLayout(this);
         start=button("开始高清化");start.setEnabled(false);start.setOnClickListener(v->process());
         stop=button("停止");stop.setEnabled(false);stop.setOnClickListener(v->requestStop());
@@ -211,12 +214,24 @@ public final class AiUpscaleActivity extends Activity {
             case PHOTO:return "精细照片";default:return "自动选择";
         }
     }
+    private void trial(){
+        if(!loaded||working||saving)return;
+        if(selectedModel()==Upscaler.Model.PORTRAIT||adapted()){
+            status.setText("局部试算需要原始像素，且不支持整图人脸检测。请换用原始像素和其他模型。");return;
+        }
+        int sigma=selectedModel()==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
+        Upscaler.Options options=new Upscaler.Options(selectedModel(),backend.getSelectedItemPosition()==1?
+            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma);
+        trialDialog=new TrialDialog(this,worker,source,beforePreview,options,()->{
+            if(!destroyed)process();
+        });
+    }
     private void process(){
         if(!loaded||working||saving)return;
         final int factor=selectedScale();final boolean reduced=adapted(),streaming=streaming();
         final Upscaler.Model selected=selectedModel();
         if(streaming&&selected==Upscaler.Model.PORTRAIT){status.setText("人像模式需要整图检测，请选择原始像素或省内存模式。");return;}
-        final int sigma=new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())];
+        final int sigma=selected==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取处理输入…");updateControls();
@@ -292,7 +307,7 @@ public final class AiUpscaleActivity extends Activity {
     private static String message(Throwable e){String s=e.getMessage();return s==null?e.getClass().getSimpleName():s;}
     private void updateControls(){
         boolean idle=loaded&&!working&&!saving;
-        start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
+        trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
         detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&hasResult());
     }
     private void refreshPreview(){
@@ -410,6 +425,7 @@ public final class AiUpscaleActivity extends Activity {
         }else super.onBackPressed();
     }
     @Override protected void onDestroy(){
+        if(trialDialog!=null)trialDialog.dismiss();
         if(detailDialog!=null)detailDialog.dismiss();
         destroyed=true;cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
         if(exportFile!=null)exportFile.delete();image.setImageDrawable(null);

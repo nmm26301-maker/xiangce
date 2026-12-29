@@ -37,7 +37,7 @@ final class RegionPng {
                 int ow=(int)owLong,oh=(int)ohLong;
                 int tile=(backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
                 final int stripHeight=Math.max(2,Math.min(tile,(8*1024*1024/(ow*o.scale*4))&~1));
-                int total=((w+tile-1)/tile)*((h+stripHeight-1)/stripHeight),done=0,pad=Upscaler.padding(o.model);
+                int total=((w+tile-1)/tile)*((h+stripHeight-1)/stripHeight),done=0;
                 if(!output.createNewFile())throw new IOException("Destination exists");
                 owns=true;
                 try(FileOutputStream file=new FileOutputStream(output); BufferedOutputStream buffered=new BufferedOutputStream(file,65536);
@@ -49,15 +49,8 @@ final class RegionPng {
                         int[] strip=new int[ow*rows];
                         for(int x=0;x<w;x+=tile){
                             check.run();
-                            int cw=Math.min(tile,w-x),x0=Math.max(0,x-pad),y0=Math.max(0,y-pad);
-                            int x1=Math.min(w,x+cw+pad),y1=Math.min(h,y+ch+pad),pw=x1-x0,ph=y1-y0;
-                            Bitmap part=decode(decoder,orientation,rw,rh,x0,y0,x1,y1);
-                            int[] src=new int[pw*ph];
-                            try{if(part.getWidth()!=pw||part.getHeight()!=ph)throw new IOException("Region dimensions inconsistent");part.getPixels(src,0,pw,0,0,pw,ph);}
-                            finally{part.recycle();}
-                            int[] out=NativeBridge.infer(handle,src,pw,ph,x-x0,y-y0,cw,ch,o.scale,o.noiseSigma);
-                            int rowWidth=cw*o.scale;
-                            if(out==null||out.length!=rowWidth*rows)throw new UpscaleException("Region inference failed on "+backend);
+                            int cw=Math.min(tile,w-x),rowWidth=cw*o.scale;
+                            int[] out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null);
                             for(int row=0;row<rows;row++)System.arraycopy(out,row*rowWidth,strip,row*ow+x*o.scale,rowWidth);
                             if(progress!=null)progress.onProgress(++done,total,backend);
                         }
@@ -69,6 +62,53 @@ final class RegionPng {
             }finally{decoder.recycle();}
         }finally{if(owns&&!success)output.delete();}
     }
+    static int[] tilePixels(BitmapRegionDecoder decoder,int orientation,int rw,int rh,int x,int y,int cw,int ch,
+                            long handle,Upscaler.Options o,Bitmap before)throws IOException,UpscaleException{
+        int w=orientation>=5?rh:rw,h=orientation>=5?rw:rh,pad=Upscaler.padding(o.model);
+        int x0=Math.max(0,x-pad),y0=Math.max(0,y-pad);
+        int x1=Math.min(w,x+cw+pad),y1=Math.min(h,y+ch+pad),pw=x1-x0,ph=y1-y0;
+        Bitmap part=decode(decoder,orientation,rw,rh,x0,y0,x1,y1);
+        int[] src=new int[pw*ph];
+        try{
+            if(part.getWidth()!=pw||part.getHeight()!=ph)throw new IOException("Region dimensions inconsistent");
+            part.getPixels(src,0,pw,0,0,pw,ph);
+        }finally{part.recycle();}
+        if(before!=null)before.setPixels(src,(y-y0)*pw+x-x0,pw,0,0,cw,ch);
+        int[] out=NativeBridge.infer(handle,src,pw,ph,x-x0,y-y0,cw,ch,o.scale,o.noiseSigma);
+        if(out==null||out.length!=cw*ch*o.scale*o.scale)throw new UpscaleException("Region inference failed");
+        return out;
+    }
+    static Upscaler.Preview preview(ContentResolver resolver,Uri source,float fx,float fy,Upscaler.Options o,
+            Upscaler.Backend backend,long handle,Runnable check)throws IOException,UpscaleException{
+        int orientation=1;
+        try(InputStream in=resolver.openInputStream(source)){
+            if(in!=null)orientation=new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,1);
+        }catch(IOException|RuntimeException ignored){}
+        if(orientation<1||orientation>8)orientation=1;
+        check.run();
+        try(InputStream raw=resolver.openInputStream(source)){
+            if(raw==null)throw new IOException("Unable to read original");
+            BitmapRegionDecoder d=BitmapRegionDecoder.newInstance(raw,false);
+            if(d==null)throw new IOException("Region decoding unavailable");
+            Bitmap a=null,b=null;boolean success=false;
+            try{
+                int rw=d.getWidth(),rh=d.getHeight(),w=orientation>=5?rh:rw,h=orientation>=5?rw:rh;
+                int tile=(backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
+                int cw=Math.min(w,tile),ch=Math.min(h,tile);
+                int x=Math.max(0,Math.min(w-cw,Math.round(fx*w-cw*.5f)));
+                int y=Math.max(0,Math.min(h-ch,Math.round(fy*h-ch*.5f)));
+                // Keep FFDNet pixel pairs aligned, including odd-sized images at the far edge.
+                if(o.model==Upscaler.Model.DENOISE){if((x&1)!=0){x--;cw++;}if((y&1)!=0){y--;ch++;}}
+                if((long)cw*ch*o.scale*o.scale>o.maxOutputPixels)throw new IllegalArgumentException("Preview exceeds pixel limit");
+                check.run();a=Bitmap.createBitmap(cw,ch,Bitmap.Config.ARGB_8888);
+                int[] enhanced=tilePixels(d,orientation,rw,rh,x,y,cw,ch,handle,o,a);
+                check.run();b=Bitmap.createBitmap(enhanced,cw*o.scale,ch*o.scale,Bitmap.Config.ARGB_8888);
+                Upscaler.Preview preview=new Upscaler.Preview(a,b,backend,o,x,y,w,h);
+                success=true;return preview;
+            }finally{d.recycle();if(!success){if(a!=null)a.recycle();if(b!=null)b.recycle();}}
+        }
+    }
+
     static Rect rawRect(int orientation,int w,int h,int x0,int y0,int x1,int y1){
         switch(orientation){
             case 2:return new Rect(w-x1,y0,w-x0,y1);
