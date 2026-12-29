@@ -1,0 +1,50 @@
+name: FlipYear offline upscale SDK
+on:
+  push:
+    branches: ['sdk/flipyear-upscale-1.0']
+    paths: ['upscale-sdk/**', '.github/workflows/flipyear-upscale-sdk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  aar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: upscale-sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Prepare Android tooling
+        shell: bash
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          test -x "$manager"
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Retrieve pinned models and NCNN
+        run: python3 tools/fetch-dependencies.py
+      - name: Build self-contained release AAR
+        run: gradle --no-daemon :library:assembleRelease
+      - name: Validate artifact
+        run: |
+          mkdir -p dist
+          cp library/build/outputs/aar/library-release.aar dist/FlipYear-Upscale-SDK-1.0.0.aar
+          python3 tools/verify-aar.py dist/FlipYear-Upscale-SDK-1.0.0.aar
+          cp README.md dist/README.md
+          (cd dist && sha256sum FlipYear-Upscale-SDK-1.0.0.aar > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlipYear-Upscale-SDK-1.0.0
+          path: upscale-sdk/dist/
+          if-no-files-found: error
+          retention-days: 30

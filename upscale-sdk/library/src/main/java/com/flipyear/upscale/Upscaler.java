@@ -1,0 +1,159 @@
+package com.flipyear.upscale;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.os.Looper;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+/** Offline Real-ESRGAN, with no network access or changes to the original. */
+public final class Upscaler implements AutoCloseable {
+    public enum Model {
+        PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime");
+        final String asset;
+        Model(String asset) { this.asset = asset; }
+    }
+    public enum Backend { AUTO, CPU, VULKAN }
+    public interface Progress { void onProgress(int completedTiles, int totalTiles, Backend backend); }
+    /** Immutable options. Scale 1/2 use an area reduction of the neural 4x output. */
+    public static final class Options {
+        public final Model model;
+        public final Backend backend;
+        public final int scale, tileSize, threads;
+        public final long maxOutputPixels;
+        public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels) {
+            this.model = Objects.requireNonNull(model);
+            this.backend = Objects.requireNonNull(backend);
+            if (scale != 1 && scale != 2 && scale != 4) throw new IllegalArgumentException("scale must be 1, 2 or 4");
+            if (tileSize < 32 || tileSize > 160) throw new IllegalArgumentException("tileSize must be 32..160");
+            if (threads < 1 || threads > 8) throw new IllegalArgumentException("threads must be 1..8");
+            if (maxOutputPixels < 1 || maxOutputPixels > 64_000_000L) throw new IllegalArgumentException("invalid pixel limit");
+            this.scale = scale; this.tileSize = tileSize; this.threads = threads; this.maxOutputPixels = maxOutputPixels;
+        }
+        public static Options photo2x() { return new Options(Model.PHOTO, Backend.AUTO, 2, 64, 4, 32_000_000); }
+        public static Options photo4x() { return new Options(Model.PHOTO, Backend.AUTO, 4, 64, 4, 32_000_000); }
+        public static Options anime4x() { return new Options(Model.ANIME, Backend.AUTO, 4, 96, 4, 32_000_000); }
+    }
+    /** Owns a newly allocated bitmap. Caller must release it when no longer needed. */
+    public static final class Result {
+        public final Bitmap bitmap;
+        public final Backend backend;
+        public final Model model;
+        public final int scale;
+        Result(Bitmap bitmap, Backend backend, Options options) {
+            this.bitmap = bitmap; this.backend = backend; model = options.model; scale = options.scale;
+        }
+        /** PNG lossless encoding; does not close the caller's stream. */
+        public void writePng(OutputStream stream) throws IOException {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw new IOException("PNG encoding failed");
+        }
+    }
+    private static final Object NATIVE_LOCK = new Object();
+    private final AssetManager assets;
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+        new ArrayBlockingQueue<>(8), runnable -> new Thread(runnable, "FlipYearUpscale"));
+    public Upscaler(Context context) { assets = context.getApplicationContext().getAssets(); }
+
+    /** Enqueue up to eight waiting requests; cancellation is checked between tiles. */
+    public Future<Result> submit(Bitmap source, Options options, Progress progress) {
+        return executor.submit(() -> enhance(source, options, progress));
+    }
+
+    /** Blocking; call on a background thread. Never writes to or recycles source. */
+    public Result enhance(Bitmap source, Options options, Progress progress) throws UpscaleException {
+        Objects.requireNonNull(source, "source"); Objects.requireNonNull(options, "options");
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("Use submit() or a worker thread");
+        if (source.isRecycled()) throw new IllegalArgumentException("Source bitmap recycled");
+        final int w = source.getWidth(), h = source.getHeight();
+        long outW = (long) w * options.scale, outH = (long) h * options.scale;
+        long pixels = outW * outH;
+        if (outW > 32768 || outH > 32768 || pixels > options.maxOutputPixels) {
+            throw new UpscaleException("Output exceeds pixel limit. Select lower scale or smaller source.");
+        }
+        long available = Runtime.getRuntime().maxMemory() -
+                         (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory());
+        long inputCopy = source.getConfig() == Bitmap.Config.HARDWARE ? (long)w*h*4 : 0;
+        if (pixels * 4 + inputCopy + 16L*1024*1024 > available * 3 / 4) {
+            throw new UpscaleException("Insufficient memory for safe enhancement. Select lower scale.");
+        }
+        Bitmap input = source;
+        try {
+            if (source.getConfig() == Bitmap.Config.HARDWARE) {
+                input = source.copy(Bitmap.Config.ARGB_8888, false);
+                if (input == null) throw new UpscaleException("Cannot read hardware bitmap");
+            }
+            synchronized (NATIVE_LOCK) {
+                checkCancellation();
+                if (options.backend == Backend.AUTO) {
+                    try { return run(input, options, Backend.VULKAN, progress); }
+                    catch (UpscaleException gpuError) {
+                        checkCancellation();
+                        return run(input, options, Backend.CPU, progress);
+                    }
+                }
+                return run(input, options, options.backend, progress);
+            }
+        } catch (OutOfMemoryError error) {
+            throw new UpscaleException("Not enough memory for this image", error);
+        } catch (LinkageError error) {
+            throw new UpscaleException("Native SDK unavailable for this device or ABI", error);
+        } finally {
+            if (input != null && input != source) input.recycle();
+        }
+    }
+    private Result run(Bitmap input, Options options, Backend backend, Progress progress) throws UpscaleException {
+        final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
+        final int tile = backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize;
+        final int padding = 24;
+        final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
+        long handle = NativeBridge.open(assets, options.model.asset, backend == Backend.VULKAN, options.threads);
+        if (handle == 0L) throw new UpscaleException("Failed to initialize " + backend + " / " + options.model);
+        Bitmap output = null;
+        boolean success = false;
+        try {
+            output = Bitmap.createBitmap(w*scale, h*scale, Bitmap.Config.ARGB_8888);
+            output.setHasAlpha(input.hasAlpha());
+            int done = 0; notifyProgress(progress, done, total, backend);
+            for (int y = 0; y < h; y += tile) {
+                for (int x = 0; x < w; x += tile) {
+                    checkCancellation();
+                    int coreW = Math.min(tile, w-x), coreH = Math.min(tile, h-y);
+                    int x0 = Math.max(0, x-padding), y0 = Math.max(0, y-padding);
+                    int x1 = Math.min(w, x+coreW+padding), y1 = Math.min(h, y+coreH+padding);
+                    int pw = x1-x0, ph = y1-y0;
+                    int[] sourcePixels = new int[pw*ph];
+                    input.getPixels(sourcePixels, 0, pw, x0, y0, pw, ph);
+                    int[] enhanced = NativeBridge.infer(handle, sourcePixels, pw, ph,
+                        x-x0, y-y0, coreW, coreH, scale);
+                    if (enhanced == null || enhanced.length != coreW*coreH*scale*scale)
+                        throw new UpscaleException("Neural inference failed on " + backend);
+                    output.setPixels(enhanced, 0, coreW*scale, x*scale, y*scale, coreW*scale, coreH*scale);
+                    notifyProgress(progress, ++done, total, backend);
+                }
+            }
+            checkCancellation();
+            success = true;
+            return new Result(output, backend, options);
+        } finally {
+            NativeBridge.close(handle);
+            if (!success && output != null) output.recycle();
+        }
+    }
+    private static void checkCancellation() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
+    }
+    private static void notifyProgress(Progress callback, int done, int total, Backend backend) {
+        if (callback != null) callback.onProgress(done, total, backend);
+    }
+    /** Cancels queued operations and interrupts the active worker between tiles. */
+    @Override public void close() {
+        for (Runnable task : executor.shutdownNow()) if (task instanceof Future<?>) ((Future<?>)task).cancel(false);
+    }
+}

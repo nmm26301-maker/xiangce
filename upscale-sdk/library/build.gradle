@@ -1,0 +1,20 @@
+plugins { id 'com.android.library' }
+android {
+    namespace 'com.flipyear.upscale'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+    defaultConfig {
+        minSdk 26
+        consumerProguardFiles 'consumer-rules.pro'
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17 -fexceptions -frtti'
+                arguments '-DANDROID_STL=c++_static'
+            }
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    androidResources { noCompress += ['param', 'bin'] }
+}

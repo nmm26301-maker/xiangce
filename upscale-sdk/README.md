@@ -1,0 +1,77 @@
+# FlipYear Upscale Android SDK 1.0.0
+
+独立的 Android AAR 图片超分辨率开发库。真实使用 Real-ESRGAN 模型，不调用任何付费接口，运行时不需要网络权限。可接入 FlipYear 或其他 Android 原生应用。
+
+## 首版范围
+
+- 内置 Real-ESRGAN x4plus（普通照片）和 x4plus-anime（动漫与插画）。
+- 4 倍原生神经网络超分；1 倍修复及 2 倍输出由同一个 4 倍模型的结果按面积平均缩小，不是独立模型。
+- NCNN 推理，自动优先 Vulkan GPU，初始化或推理失败后完整重跑 CPU；可显式选 CPU。
+- 分块（24 像素边缘上下文）、后台队列、进度回调、取消、像素与内存限制。
+- 输出新 Bitmap，可导出无损 PNG；从不覆盖、写入或回收原图。
+- 最低 Android 8.0 / API 26；arm64-v8a、armeabi-v7a、x86_64。
+- 不含 GFPGAN、SwinIR、SCUNet、Waifu2x 或 SUPIR 的运行时；后续需分别移植、评估权重许可和设备性能。不能保证复原原图真实细节。
+
+## 接入
+
+把 `FlipYear-Upscale-SDK-1.0.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
+
+```groovy
+implementation files('libs/FlipYear-Upscale-SDK-1.0.0.aar')
+```
+
+独立 AAR 不要求宿主额外依赖、联网权限或云端 API。宿主 minSdk 必须至少 26。若宿主设置了 abiFilters，请包含实际目标 ABI。不要将同一个 SDK 重复引用。
+
+```java
+import com.flipyear.upscale.Upscaler;
+import java.util.concurrent.Future;
+
+Upscaler upscaler = new Upscaler(context);
+Future<Upscaler.Result> request = upscaler.submit(
+    originalBitmap,
+    Upscaler.Options.photo2x(),
+    (done, total, backend) -> {
+        // worker callback: post progress to UI thread
+        // backend may change and progress reset if Vulkan falls back to CPU
+    }
+);
+// 在另一个后台线程等待，绝不能在主线程调用 get()。
+// Upscaler.Result result = request.get();
+// result.writePng(outputStream); // caller owns/closes the stream
+// result.bitmap.recycle();       // when preview/export is finished
+// request.cancel(true);          // cooperative: current native tile may take time
+// upscaler.close();              // cancels queued work; release with host lifecycle
+```
+
+完整选项：
+```java
+new Upscaler.Options(
+    Upscaler.Model.PHOTO, Upscaler.Backend.AUTO,
+    4, 64, 4, 32_000_000L
+);
+```
+缩放倍率 1、2、4；tile 32~160；CPU 线程 1~8；最大结果像素 1~64,000,000。实际内存保护可能进一步限制输出。CPU 推理较慢，大照片应优先 1 倍修复/2 倍或降低待处理尺寸。透明通道按原图最近邻保留；RGB 神经网络输出按 sRGB 解释。批量处理按顺序提交，单次最多 8 个等待任务，宿主应逐张释放输出 Bitmap。
+
+## FlipYear 接入建议
+
+照片详情页新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；显示模型、倍率、进度、处理前后预览和取消按钮。用户确认后将结果以新文件导入图库，建立独立照片记录，保留原片、原有时间线、备份、收藏、搜索和既有元数据。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
+
+## 可复现构建
+
+环境：JDK 17、Gradle 8.9、Android SDK 35、NDK 27.2.12479018、CMake 3.22.1。
+
+```sh
+python3 tools/fetch-dependencies.py
+gradle :library:assembleRelease
+python3 tools/verify-aar.py library/build/outputs/aar/library-release.aar
+```
+
+构建阶段下载固定版本的上游 NCNN Android Vulkan 静态库与 Real-ESRGAN 官方 release 中的 NCNN 参数及权重。最终 AAR 含运行时和模型，不再下载任何资源。构建会记录模型和上游归档的 SHA-256；模型文件不在源码 ZIP 内，必须运行下载脚本后构建。应用发布前还应在真机检查 GPU 驱动兼容、耗时、热量、内存与画质。
+
+## 上游
+
+- NCNN 20240410: https://github.com/Tencent/ncnn
+- Real-ESRGAN v0.2.5.0: https://github.com/xinntao/Real-ESRGAN
+- Real-ESRGAN NCNN: https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan
+
+AAR 内的 assets/flipyear-upscale/licenses 与 provenance.json 记录上游授权及来源。发布/分发前请核对模型权重与所有第三方依赖许可证。

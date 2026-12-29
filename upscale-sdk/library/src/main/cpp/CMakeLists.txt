@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(flipyear_upscale LANGUAGES CXX)
+set(ncnn_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/ncnn/${ANDROID_ABI}/lib/cmake/ncnn")
+find_package(ncnn CONFIG REQUIRED)
+add_library(flipyear_upscale SHARED native_engine.cpp)
+target_compile_features(flipyear_upscale PRIVATE cxx_std_17)
+target_link_libraries(flipyear_upscale PRIVATE ncnn android log)
+target_link_options(flipyear_upscale PRIVATE "-Wl,-z,max-page-size=16384")
