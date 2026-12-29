@@ -39,6 +39,8 @@ def main():
         tmp=Path(tmp)
         ncnn=tmp/"ncnn.zip"; models=tmp/"models.zip"
         fetch(NCNN_URL,ncnn,21294879); fetch(MODEL_URL,models,46931474)
+        assert sha(ncnn)=="352f7f6b11e862c72b72de4b8133e0b237b43d030c079aa8ed653f3c8e944580", "NCNN archive checksum changed"
+        assert sha(models)=="e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96", "Model archive checksum changed"
         manifest["ncnn"]["archiveSha256"]=sha(ncnn)
         manifest["models"]["archiveSha256"]=sha(models)
         with zipfile.ZipFile(ncnn) as z:

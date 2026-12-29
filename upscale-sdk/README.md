@@ -56,6 +56,18 @@ new Upscaler.Options(
 
 照片详情页新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；显示模型、倍率、进度、处理前后预览和取消按钮。用户确认后将结果以新文件导入图库，建立独立照片记录，保留原片、原有时间线、备份、收藏、搜索和既有元数据。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
 
+### FlipYear 现有自定义 APK 构建链
+
+当前 FlipYear 也使用 build-android.sh 的 aapt2 / javac / d8 手工构建路径，该路径不会自动识别 AAR。若继续使用该脚本：
+
+1. 将 AAR 解压到 build/upscale-sdk，保留原始 classes.jar、assets 和 jni 目录。
+2. javac 的 classpath 加入 AAR 解压出的 classes.jar；d8 的输入也加入该 classes.jar，不要只加入 javac 路径。
+3. 将 AAR 的 assets/flipyear-upscale 合并到临时的 APK assets 目录，再交给 aapt2 link；模型 .bin/.param 不压缩，避免模型加载的额外拷贝。
+4. 将各 ABI 的 jni/<abi>/libflipyear_upscale.so 放入 APK 的 lib/<abi>/ 下，使用不压缩方式、16KB 对齐后签名。
+5. 继续使用原 FlipYear 签名、包名及版本管理方式；不要改动原片文件或原有数据库记录。
+
+上述是集成步骤，AAR 自身不包含或修改现有相册页面。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
+
 ## 可复现构建
 
 环境：JDK 17、Gradle 8.9、Android SDK 35、NDK 27.2.12479018、CMake 3.22.1。

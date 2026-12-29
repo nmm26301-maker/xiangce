@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.22.1)
 project(flipyear_upscale LANGUAGES CXX)
 set(ncnn_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/ncnn/${ANDROID_ABI}/lib/cmake/ncnn")
 find_package(ncnn CONFIG REQUIRED)
+# The prebuilt ncnn target exports -fno-exceptions/-fno-rtti to consumers.
+# Keep its static ABI, but do not disable exception handling in our JNI wrapper.
+get_target_property(NCNN_IMPORTED_OPTIONS ncnn INTERFACE_COMPILE_OPTIONS)
+if(NCNN_IMPORTED_OPTIONS)
+    list(REMOVE_ITEM NCNN_IMPORTED_OPTIONS "-fno-exceptions" "-fno-rtti")
+    set_property(TARGET ncnn PROPERTY INTERFACE_COMPILE_OPTIONS "${NCNN_IMPORTED_OPTIONS}")
+endif()
 add_library(flipyear_upscale SHARED native_engine.cpp)
 target_compile_features(flipyear_upscale PRIVATE cxx_std_17)
 target_link_libraries(flipyear_upscale PRIVATE ncnn android log)
