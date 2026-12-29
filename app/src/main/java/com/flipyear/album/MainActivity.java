@@ -167,6 +167,15 @@ public final class MainActivity extends Activity {
     }
 
     private final class AiBridge {
+        @JavascriptInterface public void openBatch(String items){
+            runOnUiThread(()->{
+                if(launchingAi||isFinishing()||items==null||items.length()>240000)return;
+                if(customMedia!=null&&customMedia.aiMediaBusy()){android.widget.Toast.makeText(MainActivity.this,"请先完成当前媒体操作",android.widget.Toast.LENGTH_SHORT).show();return;}
+                launchingAi=true;
+                try{startActivityForResult(new Intent(MainActivity.this,AiBatchActivity.class).putExtra(AiBatchActivity.ITEMS,items),AiBatchActivity.REQUEST);}
+                catch(Exception e){launchingAi=false;android.widget.Toast.makeText(MainActivity.this,"无法打开批量高清化",android.widget.Toast.LENGTH_SHORT).show();}
+            });
+        }
         @JavascriptInterface public void open(String id, String book, String date, String name, String checksum, long bytes) {
             runOnUiThread(() -> {
                 if (launchingAi || isFinishing()) return;
@@ -362,6 +371,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if(requestCode==AiBatchActivity.REQUEST){launchingAi=false;return;}
         if (requestCode == AiUpscaleActivity.REQUEST) {
             launchingAi = false;
             if (resultCode == RESULT_OK && data != null && customMedia != null)

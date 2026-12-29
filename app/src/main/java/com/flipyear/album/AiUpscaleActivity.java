@@ -46,7 +46,8 @@ public final class AiUpscaleActivity extends Activity {
     private ProgressBar progress;
     private Bitmap beforePreview, afterPreview;
     private Upscaler.Result result;
-    private File exportFile;
+    private File exportFile, streamedFile;
+    private Upscaler.StreamResult streamedResult;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,7 +99,7 @@ public final class AiUpscaleActivity extends Activity {
         noise=new Spinner(this);
         addField(noiseField,"降噪强度",noise,new String[]{"轻微 · 10","适中 · 25","较强 · 50","强 · 75"});
         noise.setSelection(1);noiseField.setVisibility(View.GONE);root.addView(noiseField);
-        addField(root,"处理输入",sourceMode,new String[]{"原始像素（优先）","省内存模式（长边最多 1600 像素）"});
+        addField(root,"处理输入",sourceMode,new String[]{"原始像素（优先）","省内存模式（长边最多 1600 像素）","原始像素分块导出（低内存）"});
         addField(root,"推理方式",backend,new String[]{"自动 · GPU 优先，失败后 CPU","CPU（兼容模式）"});
         status=text("准备中",14);status.setPadding(0,dp(12),0,dp(8));root.addView(status);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setVisibility(View.GONE);
@@ -141,6 +142,8 @@ public final class AiUpscaleActivity extends Activity {
         catch(Exception e){return ExifInterface.ORIENTATION_NORMAL;}
     }
     private int selectedScale(){if(selectedModel()==Upscaler.Model.DENOISE)return 1;int i=scale==null?0:scale.getSelectedItemPosition();return i==2?4:i==1?2:1;}
+    private boolean streaming(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==2;}
+    private boolean hasResult(){return result!=null||streamedResult!=null;}
     private boolean adapted(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==1;}
     private void updateEstimate(){
         if(model!=null&&noiseField!=null&&scale!=null){
@@ -152,7 +155,7 @@ public final class AiUpscaleActivity extends Activity {
         if(!loaded||dimensions==null||scale==null||sourceMode==null)return;
         int factor=selectedScale();double ratio=adapted()?Math.min(1d,1600d/Math.max(width,height)):1d;
         long iw=Math.max(1,Math.round(width*ratio)),ih=Math.max(1,Math.round(height*ratio)),ow=iw*factor,oh=ih*factor;
-        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(ow*oh>32_000_000L?"（超过首版安全上限，请降低倍率）":""));
+        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
     }
     private Bitmap decodeFull(int factor) throws IOException{
         BitmapFactory.Options b=bounds();
@@ -195,12 +198,14 @@ public final class AiUpscaleActivity extends Activity {
     }
     private void process(){
         if(!loaded||working||saving)return;
-        final int factor=selectedScale();final boolean reduced=adapted();
+        final int factor=selectedScale();final boolean reduced=adapted(),streaming=streaming();
         final Upscaler.Model selected=selectedModel();
+        if(streaming&&selected==Upscaler.Model.PORTRAIT){status.setText("人像模式需要整图检测，请选择原始像素或省内存模式。");return;}
         final int sigma=new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())];
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取处理输入…");updateControls();
+        if(streaming){processStream(selected,use,factor,sigma);return;}
         worker.execute(()->{
             Bitmap input=null,preview=null;Upscaler.Result enhanced=null;
             activeThread=Thread.currentThread();
@@ -231,6 +236,38 @@ public final class AiUpscaleActivity extends Activity {
             finally{activeThread=null;Thread.interrupted();if(input!=null)input.recycle();if(preview!=null&&(enhanced==null||preview!=enhanced.bitmap))preview.recycle();if(enhanced!=null)enhanced.bitmap.recycle();}
         });
     }
+    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma){
+        worker.execute(()->{
+            File file=null;Bitmap visual=null;activeThread=Thread.currentThread();
+            try{
+                file=staged(this,UUID.randomUUID().toString());
+                Upscaler.StreamResult r;
+                try(Upscaler sdk=new Upscaler(this)){
+                    r=sdk.enhanceToPng(getContentResolver(),source,file,new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma),(done,total,actual)->{
+                        if(cancel)throw new CancellationException();
+                        if(done==0||done==total||done%4==0)runOnUiThread(()->{
+                            if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
+                            status.setText("原像素分块 "+done+" / "+total+" · "+actual);
+                        });
+                    });
+                }
+                if(cancel)throw new CancellationException();
+                if(file.length()<=0||file.length()>AlbumArchive.MAX_VIDEO)throw new IOException("高清 PNG 超出安全容量");
+                BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=1;
+                while(Math.max(r.width,r.height)/o.inSampleSize>1200)o.inSampleSize*=2;
+                visual=BitmapFactory.decodeFile(file.getAbsolutePath(),o);
+                if(visual==null)throw new IOException("无法读取高清预览");
+                final File ready=file;final Bitmap pv=visual;file=null;visual=null;
+                runOnUiThread(()->{
+                    if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
+                    streamedFile=ready;streamedResult=r;afterPreview=pv;showingResult=true;refreshPreview();
+                    finishWork("原像素分块完成 · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
+                });
+            }catch(CancellationException stopped){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
+            catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("分块处理未完成："+message(e));});}
+            finally{activeThread=null;Thread.interrupted();if(file!=null)file.delete();if(visual!=null)visual.recycle();}
+        });
+    }
     private static Bitmap preview(Bitmap input){
         float ratio=Math.min(1f,1000f/Math.max(input.getWidth(),input.getHeight()));
         return ratio==1f?input:Bitmap.createScaledBitmap(input,Math.max(1,Math.round(input.getWidth()*ratio)),Math.max(1,Math.round(input.getHeight()*ratio)),true);
@@ -241,7 +278,7 @@ public final class AiUpscaleActivity extends Activity {
     private void updateControls(){
         boolean idle=loaded&&!working&&!saving;
         start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
-        compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&result!=null&&!target.isEmpty());savePhone.setEnabled(idle&&result!=null);
+        compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&hasResult());
     }
     private void refreshPreview(){
         image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);
@@ -251,14 +288,15 @@ public final class AiUpscaleActivity extends Activity {
     private void clearResult(){
         image.setImageBitmap(beforePreview);showingResult=false;
         if(afterPreview!=null&&(result==null||afterPreview!=result.bitmap))afterPreview.recycle();afterPreview=null;
-        if(result!=null)result.bitmap.recycle();result=null;refreshPreview();
+        if(result!=null)result.bitmap.recycle();result=null;
+        if(streamedFile!=null)streamedFile.delete();streamedFile=null;streamedResult=null;refreshPreview();
     }
 
     private String outputName(){
         String stem=name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_");
         int dot=stem.lastIndexOf('.');if(dot>0)stem=stem.substring(0,dot);
         if(stem.length()>80)stem=stem.substring(0,80);
-        return (stem.isEmpty()?"FlipYear":stem)+"_AI_"+result.scale+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+".png";
+        return (stem.isEmpty()?"FlipYear":stem)+"_AI_"+(result!=null?result.scale:streamedResult.scale)+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+".png";
     }
     static File staged(Activity owner,String token) throws IOException{
         if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))throw new IOException("高清副本编号无效");
@@ -269,13 +307,18 @@ public final class AiUpscaleActivity extends Activity {
         File file=staged(this,token);
         try{
             if(!file.createNewFile())throw new IOException("高清副本重复");
-            try(FileOutputStream out=new FileOutputStream(file)){r.writePng(out);out.getFD().sync();}
+            try(FileOutputStream out=new FileOutputStream(file)){
+                if(r!=null)r.writePng(out);
+                else if(streamedFile!=null)try(InputStream in=new FileInputStream(streamedFile)){OriginalBytes.transfer(in,out,AlbumArchive.MAX_VIDEO);}
+                else throw new IOException("没有可保存结果");
+                out.getFD().sync();
+            }
             if(file.length()<=0||file.length()>AlbumArchive.MAX_VIDEO)throw new IOException("高清 PNG 文件超出安全容量");
             return file;
         }catch(IOException|RuntimeException|OutOfMemoryError e){file.delete();throw e;}
     }
     private void saveToAlbum(){
-        if(result==null||saving||working||target.isEmpty())return;
+        if(!hasResult()||saving||working||target.isEmpty())return;
         final Upscaler.Result r=result;final String title=outputName();saving=true;updateControls();status.setText("正在生成独立 PNG 副本…");
         worker.execute(()->{
             String token=UUID.randomUUID().toString();File f=null;
@@ -283,6 +326,7 @@ public final class AiUpscaleActivity extends Activity {
                 f=writeStaged(r,token);final File saved=f;f=null;
                 runOnUiThread(()->{
                     if(destroyed){saved.delete();return;}
+                    saving=false;clearResult();
                     setResult(RESULT_OK,new Intent().putExtra(TOKEN,token).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,title));
                     finish();
                 });
@@ -291,7 +335,7 @@ public final class AiUpscaleActivity extends Activity {
         });
     }
     private void saveToPhone(){
-        if(result==null||saving||working)return;
+        if(!hasResult()||saving||working)return;
         final Upscaler.Result r=result;final String title=outputName();saving=true;updateControls();status.setText("正在生成独立 PNG 副本…");
         worker.execute(()->{
             File f=null;Uri destination=null;

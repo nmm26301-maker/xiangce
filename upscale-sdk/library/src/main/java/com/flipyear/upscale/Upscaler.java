@@ -1,6 +1,9 @@
 package com.flipyear.upscale;
 
 import android.content.Context;
+import android.content.ContentResolver;
+import android.net.Uri;
+import java.io.File;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.os.Looper;
@@ -70,6 +73,57 @@ public final class Upscaler implements AutoCloseable {
     }
     private static final Object NATIVE_LOCK = new Object();
     private final AssetManager assets;
+    private volatile boolean closed;
+    private boolean autoCpu;
+    private long cachedHandle;
+    private String cachedModel;
+    private Backend cachedBackend;
+    private int cachedThreads;
+    private int modelLoads;
+    /** Number of native model loads in this SDK instance, for profiling. */
+    public int modelLoadCount() { synchronized(NATIVE_LOCK) {return modelLoads;} }
+    private long acquire(Options options, Backend backend) throws UpscaleException {
+        if(cachedHandle!=0 && options.model.asset.equals(cachedModel) && backend==cachedBackend && options.threads==cachedThreads)return cachedHandle;
+        releaseNative();
+        long handle=NativeBridge.open(assets,options.model.asset,backend==Backend.VULKAN,options.threads);
+        if(handle==0)throw new UpscaleException("Failed to initialize "+backend+" / "+options.model);
+        cachedHandle=handle;cachedModel=options.model.asset;cachedBackend=backend;cachedThreads=options.threads;modelLoads++;
+        return handle;
+    }
+    private void releaseNative(){if(cachedHandle!=0){NativeBridge.close(cachedHandle);cachedHandle=0;}}
+    public static final class StreamResult {
+        public final int width,height,scale;
+        public final Backend backend;
+        public final Model model;
+        StreamResult(int w,int h,Options o,Backend b){width=w;height=h;scale=o.scale;model=o.model;backend=b;}
+    }
+    /** Region-decode the original, stream a new PNG to a new local file. No full-size bitmap.
+     *  File must not exist; failed/cancelled export deletes the temporary output. Portrait uses enhance().
+     */
+    public StreamResult enhanceToPng(ContentResolver resolver, Uri source, File output, Options options, Progress progress)
+            throws IOException, UpscaleException {
+        Objects.requireNonNull(resolver);Objects.requireNonNull(source);Objects.requireNonNull(output);Objects.requireNonNull(options);
+        if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("Use a worker thread");
+        if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires a full bitmap");
+        if(output.exists())throw new IOException("Destination already exists");
+        synchronized(NATIVE_LOCK){
+            checkCancellation();
+            Backend b=options.backend==Backend.AUTO?(autoCpu?Backend.CPU:Backend.VULKAN):options.backend;
+            try{
+                try{return stream(resolver,source,output,options,b,progress);}
+                catch(UpscaleException e){releaseNative();if(options.backend!=Backend.AUTO||b!=Backend.VULKAN)throw e;
+                    autoCpu=true;checkCancellation();return stream(resolver,source,output,options,Backend.CPU,progress);}
+            }catch(OutOfMemoryError e){releaseNative();throw new UpscaleException("Not enough memory for region processing",e);}
+            catch(LinkageError e){throw new UpscaleException("Native SDK unavailable",e);}
+        }
+    }
+    private StreamResult stream(ContentResolver resolver,Uri source,File output,Options options,Backend backend,Progress progress)
+            throws IOException,UpscaleException{
+        long handle=acquire(options,backend);
+        try{return RegionPng.render(resolver,source,output,options,backend,handle,progress,this::checkCancellation);}
+        catch(UpscaleException|CancellationException failure){releaseNative();throw failure;}
+    }
+
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
         new ArrayBlockingQueue<>(8), runnable -> new Thread(runnable, "FlipYearUpscale"));
     public Upscaler(Context context) { assets = context.getApplicationContext().getAssets(); }
@@ -104,14 +158,14 @@ public final class Upscaler implements AutoCloseable {
             }
             synchronized (NATIVE_LOCK) {
                 checkCancellation();
-                if (options.backend == Backend.AUTO) {
+                if (options.backend == Backend.AUTO && !autoCpu) {
                     try { return run(input, options, Backend.VULKAN, progress); }
                     catch (UpscaleException gpuError) {
-                        checkCancellation();
+                        releaseNative();autoCpu=true;checkCancellation();
                         return run(input, options, Backend.CPU, progress);
                     }
                 }
-                return run(input, options, options.backend, progress);
+                return run(input, options, options.backend==Backend.AUTO?Backend.CPU:options.backend, progress);
             }
         } catch (OutOfMemoryError error) {
             throw new UpscaleException("Not enough memory for this image", error);
@@ -124,10 +178,9 @@ public final class Upscaler implements AutoCloseable {
     private Result run(Bitmap input, Options options, Backend backend, Progress progress) throws UpscaleException {
         final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
         final int tile = (backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize) & ~1;
-        final int padding = options.model == Model.DENOISE ? 28 : (options.model == Model.FAST_PHOTO || options.model == Model.GENTLE_PHOTO || options.model == Model.PORTRAIT ? 36 : 24);
+        final int padding = padding(options.model);
         final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
-        long handle = NativeBridge.open(assets, options.model.asset, backend == Backend.VULKAN, options.threads);
-        if (handle == 0L) throw new UpscaleException("Failed to initialize " + backend + " / " + options.model);
+        long handle = acquire(options, backend);
         Bitmap output = null;
         boolean success = false;
         try {
@@ -157,18 +210,21 @@ public final class Upscaler implements AutoCloseable {
             success = true;
             return new Result(output, backend, options, faces);
         } finally {
-            NativeBridge.close(handle);
-            if (!success && output != null) output.recycle();
+            if (!success) {releaseNative();if(output!=null)output.recycle();}
         }
     }
-    private static void checkCancellation() {
-        if (Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
+    static int padding(Model model){return model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
+    private void checkCancellation() {
+        if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
     }
     private static void notifyProgress(Progress callback, int done, int total, Backend backend) {
         if (callback != null) callback.onProgress(done, total, backend);
     }
     /** Cancels queued operations and interrupts the active worker between tiles. */
     @Override public void close() {
+        closed=true;
         for (Runnable task : executor.shutdownNow()) if (task instanceof Future<?>) ((Future<?>)task).cancel(false);
+        Runnable cleanup=()->{synchronized(NATIVE_LOCK){releaseNative();}};
+        if(Looper.myLooper()==Looper.getMainLooper())new Thread(cleanup,"FlipYearUpscaleClose").start();else cleanup.run();
     }
 }

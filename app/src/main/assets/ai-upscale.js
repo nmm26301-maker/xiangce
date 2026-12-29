@@ -9,9 +9,26 @@
  button.type='button';button.className='secondary';button.id='enhanceOriginal';
  button.textContent='AI 高清化';button.hidden=true;
  actions.insertBefore(button,actions.firstChild);
+ const batch=document.createElement('button');
+ batch.type='button';batch.className='secondary';batch.id='enhanceBatch';batch.textContent='批量高清化';batch.hidden=true;
+ if(typeof AiUpscale.openBatch==='function')actions.insertBefore(batch,button.nextSibling);
+ batch.onclick=()=>{
+  const current=photoSet[photoAt], entries=[], seen=new Set();
+  const ordered=[current,...photoSet];
+  for(const p of ordered){
+   if(!p||isVideo(p))continue;
+   const id=originalReference(p);
+   if(!id||seen.has(id))continue;
+   seen.add(id);entries.push({id,name:String(p.filename||'FlipYear').slice(0,180),hash:String(p.originalSha256||'').slice(0,80),bytes:Number(p.originalBytes)||0,selected:p===current});
+   if(entries.length>=200)break;
+  }
+  try{AiUpscale.openBatch(JSON.stringify(entries));}catch{showToast('无法打开批量高清化。',true);}
+ };
+
  function refresh(){
   const p=photoSet[photoAt];
   button.hidden=!p||isVideo(p)||!originalReference(p);
+  batch.hidden=!p||typeof AiUpscale.openBatch!=="function";
  }
  const previous=updatePhotoViewer;
  updatePhotoViewer=function(){previous.apply(this,arguments);refresh();};
