@@ -110,7 +110,7 @@ public final class AiBatchActivity extends Activity {
         saved.addView(resume,new LinearLayout.LayoutParams(0,dp(48),2));saved.addView(forget,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(saved);
         LinearLayout buttons=new LinearLayout(this);pick=button("选择手机照片");pick.setOnClickListener(v->pick());buttons.addView(pick,new LinearLayout.LayoutParams(0,dp(52),1));
         all=button("选择前 50 张");all.setOnClickListener(v->{boolean clear=selectedCount()>0;int n=0;for(Item i:items)i.selected=!clear&&!i.verify&&!i.invalid&&n++<LIMIT;refresh();});buttons.addView(all,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(buttons);
-        root.addView(text("点全图设置选区，再点套用复制到勾选的照片。",13));
+        root.addView(text("点全图设置选区，再点套用，可选连拍匹配。",13));
         LinearLayout summary=new LinearLayout(this);summary.setGravity(android.view.Gravity.CENTER_VERTICAL);
         count=text("",13);summary.addView(count,new LinearLayout.LayoutParams(0,-2,1));
         undoCopy=regionButton("撤销套用",false);undoCopy.setOnClickListener(v->undoCopy());
@@ -208,7 +208,7 @@ public final class AiBatchActivity extends Activity {
                     editor=new SelectionDialog(this,image,item.preset.selections(),areas->{
                         if(destroyed)return;
                         item.preset=new SelectionPreset(areas);item.invalid=false;
-                        undo.clear();refresh();
+                        clearUndo();refresh();
                     });
                     editor.onClose(()->{editor=null;image.recycle();});
                 });
@@ -217,28 +217,62 @@ public final class AiBatchActivity extends Activity {
             }
         });
     }
+    private MatchReview review;
+    private final Set<Item> excluded=new HashSet<>();
+    private void clearUndo(){undo.clear();excluded.clear();}
     private void copyArea(Item from){
-        if(busy||loadingArea||from.preset.size()==0)return;
+        if(busy||loadingArea||from.preset.size()==0||review!=null)return;
         final Map<Item,SelectionPreset> changed=new LinkedHashMap<>();
+        final List<Item> targets=new ArrayList<>();
         int modified=0;
-        for(Item target:items)if(target.selected&&target!=from&&!target.invalid&&
-                !Arrays.equals(target.preset.selections(),from.preset.selections())){
-            changed.put(target,target.preset);if(target.preset.size()>0)modified++;
+        for(Item target:items)if(target.selected&&target!=from&&!target.invalid){
+            targets.add(target);
+            if(!Arrays.equals(target.preset.selections(),from.preset.selections())){
+                changed.put(target,target.preset);if(target.preset.size()>0)modified++;
+            }
         }
-        if(changed.isEmpty()){toast("请勾选其他需要套用的照片，选区相同的照片会跳过");return;}
-        copyDialog=new AlertDialog.Builder(this).setTitle("套用到 "+changed.size()+" 张照片")
-            .setMessage("按画面宽高比例复制 "+from.name+" 的选区，已有选区将被替换（"+modified+" 张）。不会自动跟踪人物，请核对不同构图。")
-            .setNegativeButton("取消",null).setPositiveButton("确认套用",(d,w)->{
-                if(destroyed||busy||loadingArea)return;
-                undo.clear();undo.putAll(changed);
+        if(targets.isEmpty()){toast("请勾选其他需要套用的照片");return;}
+        copyDialog=new AlertDialog.Builder(this).setTitle("套用选区 · "+targets.size()+" 张")
+            .setMessage("连拍匹配会根据局部纹理移动选框，确认预览后再套用。\n\n按比例套用会直接修改 "+changed.size()+" 张，其中 "+modified+" 张已有选区。")
+            .setNegativeButton("取消",null)
+            .setNeutralButton("连拍匹配",(d,w)->matchArea(from,targets))
+            .setPositiveButton("按比例套用",(d,w)->{
+                if(destroyed||busy||loadingArea||changed.isEmpty())return;
+                clearUndo();undo.putAll(changed);
                 for(Item target:changed.keySet())target.preset=from.preset;
                 refresh();
             }).show();
+        copyDialog.getButton(-1).setEnabled(!changed.isEmpty());
+    }
+    private void matchArea(Item from,List<Item> targets){
+        if(busy||destroyed||loadingArea||isFinishing()||review!=null)return;
+        review=new MatchReview(this,worker,from.preset,targets.size(),new MatchReview.Input(){
+            private Item at(int index){return index<0?from:targets.get(index);}
+            public android.graphics.Bitmap preview(int index)throws IOException{
+                return PhotoDecoder.decode(getContentResolver(),photoSource(at(index)),256);
+            }
+            public String name(int index){return at(index).name;}
+            public void commit(SelectionPreset[] proposals){
+                if(destroyed||busy)return;
+                clearUndo();
+                for(int i=0;i<proposals.length;i++){
+                    Item target=targets.get(i);undo.put(target,target.preset);
+                    if(proposals[i]==null){target.selected=false;excluded.add(target);}
+                    else target.preset=proposals[i];
+                }
+                refresh();
+                toast("已套用 "+(proposals.length-excluded.size())+" 张，跳过 "+excluded.size()+" 张");
+            }
+        },()->review=null);
     }
     private void undoCopy(){
         if(busy||loadingArea||undo.isEmpty())return;
+        int selected=selectedCount();
+        for(Item item:excluded)if(!item.selected&&items.contains(item))selected++;
+        if(selected>LIMIT){toast("请先减少勾选，撤销后每批不得超过 50 张");return;}
         for(Map.Entry<Item,SelectionPreset> e:undo.entrySet())e.getKey().preset=e.getValue();
-        undo.clear();refresh();
+        for(Item item:excluded)item.selected=true;
+        clearUndo();refresh();
     }
     private JSONObject encodeItem(Item item)throws org.json.JSONException{
         return new JSONObject().put("key",item.key).put("id",item.id).put("name",item.name)
@@ -278,7 +312,7 @@ public final class AiBatchActivity extends Activity {
     private void addUri(Uri u){
         if(u==null||!"content".equals(u.getScheme()))return;
         for(Item i:items)if(u.equals(i.uri)){if(!i.invalid&&!i.selected&&selectedCount()<LIMIT)i.selected=true;return;}
-        if(items.size()>=LIST_LIMIT){int last=items.size()-1;while(last>=0&&(items.get(last).selected||items.get(last).uri!=null))last--;if(last<0)return;items.remove(last);}
+        if(items.size()>=LIST_LIMIT){int last=items.size()-1;while(last>=0&&(items.get(last).selected||undo.containsKey(items.get(last))||items.get(last).uri!=null))last--;if(last<0)return;items.remove(last);}
         items.add(new Item("",displayName(u),"",0,u,selectedCount()<LIMIT));
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -310,7 +344,7 @@ public final class AiBatchActivity extends Activity {
             recovered.add(item);
         }
         if(recovered.isEmpty()){status.setText("任务记录不可用，请重新选择照片。");return;}
-        undo.clear();items.clear();items.addAll(recovered);destination.setSelection(pos);
+        clearUndo();items.clear();items.addAll(recovered);destination.setSelection(pos);
         mode.setSelection(Math.max(0,Math.min(5,job.optInt("mode"))));
         scale.setSelection(Math.max(0,Math.min(2,job.optInt("scale"))));
         strength.value(job.optInt("strength",100));
@@ -360,7 +394,7 @@ public final class AiBatchActivity extends Activity {
                 .put("scale",scale.getSelectedItemPosition()).put("noise",noise.getSelectedItemPosition())
                 .put("strength",options.strength).put("backend",backend.getSelectedItemPosition());
         }catch(Exception error){status.setText("无法准备任务清单");return;}
-        undo.clear();restored=false;paused=false;stopped=false;busy=true;overall.setProgress(0);photo.setProgress(0);log.setText("");refresh();status.setText("准备处理 "+selected.size()+" 张照片…");
+        clearUndo();restored=false;paused=false;stopped=false;busy=true;overall.setProgress(0);photo.setProgress(0);log.setText("");refresh();status.setText("准备处理 "+selected.size()+" 张照片…");
         worker.execute(()->{
             try{checkpoint.start(job);}
             catch(IOException e){runOnUiThread(()->{if(!destroyed){busy=false;refresh();status.setText(shortMessage(e));}});return;}
@@ -442,5 +476,5 @@ public final class AiBatchActivity extends Activity {
     }
     private void cancel(){stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}pause.setEnabled(false);Thread t=running;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，已经保存的照片将保留…");}
     @Override public void onBackPressed(){if(!busy){super.onBackPressed();return;}new AlertDialog.Builder(this).setMessage("停止当前批次并返回？已处理的照片将按所选位置保存。").setNegativeButton("继续",null).setPositiveButton("停止并返回",(d,w)->{exitAfterStop=true;cancel();}).show();}
-    @Override protected void onDestroy(){destroyed=true;if(editor!=null)editor.dismiss();if(copyDialog!=null)copyDialog.dismiss();stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}Thread t=running;if(t!=null)t.interrupt();worker.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){destroyed=true;if(editor!=null)editor.dismiss();if(review!=null)review.dismiss();if(copyDialog!=null)copyDialog.dismiss();stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}Thread t=running;if(t!=null)t.interrupt();worker.shutdown();super.onDestroy();}
 }

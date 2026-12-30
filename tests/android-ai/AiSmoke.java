@@ -399,6 +399,89 @@ public final class AiSmoke extends Instrumentation {
         });
         waitForIdleSync();
     }
+    // Same deterministic scene in two positions plus one unrelated, textureless frame.
+    private static Bitmap fixture(int n){
+        Bitmap b=Bitmap.createBitmap(192,144,Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c=new android.graphics.Canvas(b);
+        android.graphics.Paint p=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        c.drawColor(0xffa4cadd);if(n==2)return b;
+        if(n==1)c.translate(12,-5);
+        p.setShader(new android.graphics.LinearGradient(0,-6,0,100,0xff587dbc,0xffffdf9c,android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(-20,-10,220,165,p);p.setShader(null);p.setColor(0xffffefae);c.drawCircle(127,51,19,p);
+        android.graphics.Path ridge=new android.graphics.Path();
+        ridge.moveTo(-20,56);ridge.lineTo(19,70);ridge.lineTo(61,39);ridge.lineTo(112,83);ridge.lineTo(162,55);
+        ridge.lineTo(220,86);ridge.lineTo(220,105);ridge.lineTo(-20,105);ridge.close();
+        p.setColor(0xff485c85);c.drawPath(ridge,p);
+        p.setColor(0xfff4dab8);ridge.reset();ridge.moveTo(43,52);ridge.lineTo(61,39);ridge.lineTo(80,56);ridge.lineTo(60,48);ridge.close();c.drawPath(ridge,p);
+        p.setColor(0xff203953);c.drawOval(-54,74,88,134,p);c.drawOval(119,78,220,117,p);
+        p.setShader(new android.graphics.LinearGradient(0,92,0,152,0xffe8ad75,0xff336c93,android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(-20,92,220,158,p);p.setShader(null);
+        Random random=new Random(15);
+        for(int i=0;i<230;i++){int x=random.nextInt(205)-12,y=94+random.nextInt(58);
+            p.setColor(x>102&&x<150?0x90fff3b0:0x55465376);c.drawLine(x,y,x+random.nextInt(13)+1,y,p);}
+        p.setColor(0xfff3f1d8);ridge.reset();ridge.moveTo(94,72);ridge.lineTo(94,104);ridge.lineTo(72,104);ridge.close();c.drawPath(ridge,p);
+        p.setColor(0xfffc7548);ridge.reset();ridge.moveTo(96,78);ridge.lineTo(96,104);ridge.lineTo(110,104);ridge.close();c.drawPath(ridge,p);
+        p.setColor(0xff1b2d40);c.drawRect(72,106,111,111,p);
+        return b;
+    }
+    private void burst()throws Exception{
+        android.content.Context c=getTargetContext();String pkg=c.getPackageName();
+        File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
+        File[] originals=new File[3];JSONArray photos=new JSONArray();
+        for(int k=0;k<3;k++){
+            String id="local-photo-"+UUID.randomUUID();originals[k]=new File(folder,id+".bin");
+            Bitmap b=fixture(k);
+            try(FileOutputStream f=new FileOutputStream(originals[k])){b.compress(Bitmap.CompressFormat.PNG,100,f);}finally{b.recycle();}
+            photos.put(new JSONObject().put("id",id).put("name",new String[]{"湖畔 01","湖畔 02","天空 03"}[k]).put("selected",true));
+        }
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiBatchActivity")
+                .putExtra("batchItems",new JSONObject().put("entries",photos).toString()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            runOnMainSync(()->rowButton(page,0,1).performClick());
+            for(int i=0;i<150&&member(page,"editor")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            Object editor=member(page,"editor");
+            android.view.View root=((android.app.Dialog)member(editor,"dialog")).getWindow().getDecorView();
+            runOnMainSync(()->{
+                button(root,"添加框");((android.widget.RadioButton)member(editor,"protect")).performClick();
+                button(root,"应用选区");
+            });waitForIdleSync();
+            java.util.List<?> items=(java.util.List<?>)member(page,"items");
+            SelectionPreset first=(SelectionPreset)member(items.get(0),"preset");
+            for(int pass=0;pass<2;pass++){
+                runOnMainSync(()->{
+                    rowButton(page,0,2).performClick();
+                    ((android.app.AlertDialog)member(page,"copyDialog")).getButton(-3).performClick();
+                });waitForIdleSync();
+                Object review=member(page,"review");require(review!=null,"review missing");
+                for(int i=0;i<160&&!(Boolean)member(review,"ready");i++){Thread.sleep(45);waitForIdleSync();}
+                SelectionPreset[] chosen=(SelectionPreset[])member(review,"chosen");
+                require((Boolean)member(review,"ready")&&chosen.length==2&&chosen[0]!=null&&chosen[1]==null,"match and skip");
+                require(((SelectionPreset)member(items.get(1),"preset")).size()==0,"premature apply");
+                if(pass==0){
+                    runOnMainSync(()->call(review,"dismiss"));waitForIdleSync();
+                    require((Boolean)member(items.get(2),"selected")&&((SelectionPreset)member(items.get(1),"preset")).size()==0,"cancel");
+                    continue;
+                }
+                Thread.sleep(450);
+                Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"match screen");
+                try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.10-match.png"))){
+                    screen.compress(Bitmap.CompressFormat.PNG,100,out);
+                }finally{screen.recycle();}
+                android.view.ViewGroup rows=(android.view.ViewGroup)member(review,"list");
+                runOnMainSync(()->button(rows,"套用"));require(chosen[0]==null,"disable proposal");
+                runOnMainSync(()->{button(rows,"套用");((android.view.View)member(review,"apply")).performClick();});waitForIdleSync();
+                SelectionPreset moved=(SelectionPreset)member(items.get(1),"preset");
+                for(int k=0;k<2;k++){
+                    Selection a=first.selections()[k],b=moved.selections()[k];
+                    require(Math.abs((b.left-a.left)*192-12)<.01&&Math.abs((b.top-a.top)*144+5)<.01&&a.protect==b.protect&&a.feather==b.feather,"wrong shift");
+                }
+                require(!(Boolean)member(items.get(2),"selected")&&((SelectionPreset)member(items.get(2),"preset")).size()==0,"unsafe failed match");
+                runOnMainSync(()->((android.view.View)member(page,"undoCopy")).performClick());
+                require((Boolean)member(items.get(2),"selected")&&((SelectionPreset)member(items.get(1),"preset")).size()==0,"undo match");
+            }
+            android.util.Log.i("FlipYearAiSmoke","BURST_PASS +12/-5, both boxes, blank rejected, preview, cancel, toggle, apply and undo");
+        }finally{runOnMainSync(page::finish);for(File f:originals)f.delete();}
+    }
     private void batchRegions(Bitmap input)throws Exception{
         android.content.Context c=getTargetContext();String pkg=c.getPackageName();
         File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
@@ -433,10 +516,6 @@ public final class AiSmoke extends Instrumentation {
             clickCopy(page);
             runOnMainSync(()->rowButton(page,2,0).performClick());
             waitForIdleSync();Thread.sleep(400);
-            Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"batch screenshot");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.9-batch.png"))){
-                screen.compress(Bitmap.CompressFormat.PNG,100,out);
-            }finally{screen.recycle();}
             java.lang.reflect.Method encode=page.getClass().getDeclaredMethod("encodeItem",items.get(0).getClass());encode.setAccessible(true);
             JSONArray rows=new JSONArray();
             for(Object item:items)rows.put(((JSONObject)encode.invoke(page,item)).put("name","连拍0"+(rows.length()+1)+"_"+testId+".png"));
@@ -593,6 +672,7 @@ public final class AiSmoke extends Instrumentation {
             albumTest(input);
             selectionUi();
             batchRegions(input);
+            burst();
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){

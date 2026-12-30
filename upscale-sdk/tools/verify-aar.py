@@ -36,6 +36,7 @@ with zipfile.ZipFile(p) as z:
     with zipfile.ZipFile(io.BytesIO(z.read("classes.jar"))) as c:
         assert "com/flipyear/upscale/Upscaler.class" in c.namelist()
         assert "com/flipyear/upscale/SelectionPreset.class" in c.namelist()
+        assert "com/flipyear/upscale/RegionMatcher.class" in c.namelist()
         assert "com/flipyear/upscale/NativeBridge.class" in c.namelist()
     licenses=[n for n in names if n.startswith("assets/flipyear-upscale/licenses/") and n.endswith(".txt")]
     assert len(licenses)>=5
