@@ -13,7 +13,13 @@ public final class RegionMatcher {
         public final Status status;
         /** Null on rejection. Never silently substitute a full-frame preset. */
         public final SelectionPreset preset;
-        private Result(Status s,SelectionPreset p){status=s;preset=p;}
+        /** Clockwise rotation of the source relative to the upright target coordinates. Zero on rejection. */
+        public final int rotationDegrees;
+        private final double quality;
+        private Result(Status s,SelectionPreset p){this(s,p,0,-1);}
+        private Result(Status s,SelectionPreset p,int angle,double score){
+            status=s;preset=p;rotationDegrees=angle;quality=score;
+        }
     }
     public static final class Frame {
         private final int width,height;
@@ -47,9 +53,12 @@ public final class RegionMatcher {
         Shift fail(Status s){status=s;return this;}
     }
     private static Shift locate(float[] a,float[] b,int w,int h,int l,int t,int r,int bottom,float cx,float cy,float zoom){
+        return locate(a,b,w,h,l,t,r,bottom,cx,cy,zoom,24);
+    }
+    private static Shift locate(float[] a,float[] b,int w,int h,int l,int t,int r,int bottom,float cx,float cy,float zoom,int samples){
         Shift best=new Shift();best.zoom=zoom;
         if(r-l<12||bottom-t<12)return best.fail(Status.TOO_SMALL);
-        int nx=Math.min(r-l,24),ny=Math.min(bottom-t,24),n=nx*ny;
+        int nx=Math.min(r-l,samples),ny=Math.min(bottom-t,samples),n=nx*ny;
         int[] index=new int[n];float[] values=new float[n];double mean=0,var=0;
         for(int y=0,k=0;y<ny;y++){
             int iy=t+(2*y+1)*(bottom-t)/(2*ny);
@@ -136,6 +145,92 @@ public final class RegionMatcher {
     public static Result matchWithScale(Frame source,Frame target,SelectionPreset preset){
         return matchInternal(source,target,preset,true);
     }
+    private static final int[] TILTS={-3,3,-6,6,-9,9};
+    /** Try quarter turns and slight camera roll. Images are never modified.
+     *  All rectangles share the same angle but retain their own translation/scale.
+     *  An inclined rectangle is returned as its enclosing upright rectangle.
+     */
+    public static Result matchWithRotation(Frame source,Frame target,SelectionPreset preset){
+        if(preset.size()==0)throw new IllegalArgumentException("No regions");
+        Result failure=new Result(Status.ASPECT,null),winner=null;
+        for(int turn=0;turn<4;turn++){
+            checkCancelled();
+            boolean swap=(turn&1)!=0;
+            int sw=swap?source.height:source.width,sh=swap?source.width:source.height;
+            double ratio=(double)sw*target.height/(target.width*sh);
+            if(ratio<.97||ratio>1.03)continue;
+            int w=Math.min(sw,target.width),h=Math.min(sh,target.height);
+            double scale=Math.min(1,192d/Math.max(w,h));w=(int)Math.round(w*scale);h=(int)Math.round(h*scale);
+            if(Math.min(w,h)<20)return new Result(Status.TOO_SMALL,null);
+            int iw=swap?h:w,ih=swap?w:h;
+            float[] a=source.sample(iw,ih),b=target.sample(w,h);
+            float[] oriented=turn==0?a:new float[w*h];
+            if(turn!=0)for(int y=0;y<ih;y++)for(int x=0;x<iw;x++){
+                int dst=turn==1?x*w+ih-1-y:turn==2?(ih-1-y)*w+iw-1-x:(iw-1-x)*w+y;
+                oriented[dst]=a[y*iw+x];
+            }
+            Selection[] areas=preset.selections();
+            for(int i=0;i<areas.length;i++){
+                Selection q=areas[i];
+                float l=q.left,t=q.top,r=q.right,d=q.bottom;
+                if(turn==1){l=1-q.bottom;t=q.left;r=1-q.top;d=q.right;}
+                if(turn==2){l=1-q.right;t=1-q.bottom;r=1-q.left;d=1-q.top;}
+                if(turn==3){l=q.top;t=1-q.right;r=q.bottom;d=1-q.left;}
+                if(!(l<r&&t<d))return new Result(Status.TOO_SMALL,null);
+                areas[i]=new Selection(l,t,r,d,q.protect,q.feather);
+            }
+            int degrees=turn==3?-90:turn*90;
+            Result straight=verify(oriented,b,w,h,areas.clone(),true,degrees);
+            if(failure.status==Status.ASPECT)failure=straight;
+            Result best=straight;
+            // Rank small angles using a sparse patch before expensive multi-scale verification.
+            if(straight.quality<.994&&straight.status!=Status.TOO_SMALL&&straight.status!=Status.FLAT){
+                int anchor=0;
+                for(int i=1;i<areas.length;i++)if(area(areas[i])>area(areas[anchor]))anchor=i;
+                float[] warped=new float[w*h];
+                for(int tilt:TILTS){
+                    checkCancelled();
+                    double theta=Math.toRadians(tilt);
+                    float c=(float)Math.cos(theta),s=(float)Math.sin(theta);
+                    Selection[] shifted=incline(areas,w,h,c,s);
+                    if(shifted==null)continue;
+                    Selection q=shifted[anchor];
+                    int l=(int)(q.left*w),t=(int)(q.top*h),r=(int)Math.ceil(q.right*w),d=(int)Math.ceil(q.bottom*h);
+                    if(Math.min(r-l,d-t)<20)continue;
+                    for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                        float u=x+.5f-w*.5f,v=y+.5f-h*.5f;
+                        warped[y*w+x]=value(oriented,w,h,c*u+s*v+(w-1)*.5f,c*v-s*u+(h-1)*.5f);
+                    }
+                    Shift initial=locate(warped,b,w,h,l,t,r,d,0,0,1,12);
+                    if(initial.peak<.73||initial.peak<best.quality-.08)continue;
+                    int angle=degrees+tilt;if(angle>180)angle-=360;
+                    Result candidate=verify(warped,b,w,h,shifted,true,angle);
+                    if(candidate.quality>=(straight.status==Status.AMBIGUOUS?.98:.87)&&candidate.quality>best.quality+.012)best=candidate;
+                }
+            }
+            if(best.status!=Status.MATCHED)continue;
+            if(winner!=null&&Math.abs(winner.quality-best.quality)<.035)return new Result(Status.AMBIGUOUS,null);
+            if(winner==null||best.quality>winner.quality)winner=best;
+        }
+        return winner!=null?winner:failure;
+    }
+    private static void checkCancelled(){
+        if(Thread.currentThread().isInterrupted())throw new CancellationException();
+    }
+    private static float area(Selection q){return (q.right-q.left)*(q.bottom-q.top);}
+    private static Selection[] incline(Selection[] input,int w,int h,float c,float s){
+        Selection[] out=new Selection[input.length];
+        for(int i=0;i<input.length;i++){
+            Selection q=input[i];
+            float x=(q.left+q.right-1)*w*.5f,y=(q.top+q.bottom-1)*h*.5f;
+            float cx=(c*x-s*y)/w+.5f,cy=(s*x+c*y)/h+.5f;
+            float hw=(q.right-q.left)*w*.5f,hh=(q.bottom-q.top)*h*.5f;
+            float dx=(c*hw+Math.abs(s)*hh)/w,dy=(Math.abs(s)*hw+c*hh)/h;
+            if(cx-dx<0||cy-dy<0||cx+dx>1||cy+dy>1)return null;
+            out[i]=new Selection(cx-dx,cy-dy,cx+dx,cy+dy,q.protect,q.feather);
+        }
+        return out;
+    }
     private static Result matchInternal(Frame source,Frame target,SelectionPreset preset,boolean resize){
         if(preset.size()==0)throw new IllegalArgumentException("No regions");
         double ratio=(double)source.width*target.height/(target.width*source.height);
@@ -144,7 +239,10 @@ public final class RegionMatcher {
         double scale=Math.min(1,192d/Math.max(w,h));w=(int)Math.round(w*scale);h=(int)Math.round(h*scale);
         if(Math.min(w,h)<20)return new Result(Status.TOO_SMALL,null);
         float[] a=source.sample(w,h),b=target.sample(w,h);
-        Selection[] regions=preset.selections();
+        return verify(a,b,w,h,preset.selections(),resize,0);
+    }
+    private static Result verify(float[] a,float[] b,int w,int h,Selection[] regions,boolean resize,int angle){
+        double quality=1;
         for(int i=0;i<regions.length;i++){
             Selection q=regions[i];
             int l=(int)(q.left*w),t=(int)(q.top*h),r=(int)Math.ceil(q.right*w),d=(int)Math.ceil(q.bottom*h);
@@ -155,12 +253,13 @@ public final class RegionMatcher {
             Shift reverse=locate(b,a,w,h,l+p.x,t+p.y,r+p.x,d+p.y,cx,cy,1f/p.zoom);
             if(reverse.status!=Status.MATCHED||Math.abs(reverse.x+p.x)>1||Math.abs(reverse.y+p.y)>1)
                 return new Result(Status.INCONSISTENT,null);
+            quality=Math.min(quality,Math.min(p.peak,reverse.peak));
             float dx=p.x/(float)w,dy=p.y/(float)h;
             float gx=(q.right-q.left)*(p.zoom-1)*.5f,gy=(q.bottom-q.top)*(p.zoom-1)*.5f;
             float left=q.left+dx-gx,top=q.top+dy-gy,right=q.right+dx+gx,bottom=q.bottom+dy+gy;
             if(left<0||top<0||right>1||bottom>1)return new Result(Status.EDGE,null);
             regions[i]=new Selection(left,top,right,bottom,q.protect,q.feather);
         }
-        return new Result(Status.MATCHED,new SelectionPreset(regions));
+        return new Result(Status.MATCHED,new SelectionPreset(regions),angle,quality);
     }
 }

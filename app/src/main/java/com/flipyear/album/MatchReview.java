@@ -76,8 +76,8 @@ final class MatchReview {
                 Bitmap target=null;
                 try{
                     target=input.preview(i,256);
-                    RegionMatcher.Result result=RegionMatcher.matchWithScale(a,frame(target),source);
-                    publish(i,target,result.preset,reason(result.status));
+                    RegionMatcher.Result result=RegionMatcher.matchWithRotation(a,frame(target),source);
+                    publish(i,target,result.preset,result.preset==null?reason(result.status):summary(result.preset,result.rotationDegrees));
                 }catch(CancellationException e){return;}
                 catch(Exception e){publish(i,null,null,"读取失败");}
             }
@@ -106,7 +106,9 @@ final class MatchReview {
         note.setText(n==0?"可手动框选，或取消并保留原批次。":
             "勾选项会替换原选区。"+(excluded==0?"可在批量页撤销。":"其余 "+excluded+" 张保留原设置并取消勾选。"));
     }
-    private String summary(SelectionPreset preset){
+    private String summary(SelectionPreset preset,int degrees){
+        if(degrees==180)return "旋转 180°";
+        if(degrees!=0)return (degrees>0?"顺时针 ":"逆时针 ")+Math.abs(degrees)+"°";
         if(preset.size()==0)return "全图";
         Selection[] from=reference.selections(),to=preset.selections();
         int low=999,high=0;
@@ -181,7 +183,7 @@ final class MatchReview {
             row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
             TextView label=text(input.name(i),14,INK);label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             info.addView(label);
-            TextView status=text(ref||preset==null?message:summary(preset),13,preset==null?0xff974815:GREEN);info.addView(status);
+            TextView status=text(message,13,preset==null?0xff974815:GREEN);info.addView(status);
             if(!ref){
                 chosen[i]=preset;
                 if(b!=null){

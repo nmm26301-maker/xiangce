@@ -474,6 +474,77 @@ public final class AiSmoke extends Instrumentation {
         android.view.View root=((android.app.Dialog)member(editor,"dialog")).getWindow().getDecorView();
         runOnMainSync(()->{button(root,"添加框");button(root,action);});waitForIdleSync();
     }
+    private static Bitmap turn(Bitmap input,int quarter,int tilt){
+        int iw=input.getWidth(),ih=input.getHeight(),w=quarter%2==0?iw:ih,h=quarter%2==0?ih:iw;
+        int[] original=pixels(input),result=new int[w*h];
+        double angle=Math.toRadians(90*quarter+tilt),c=Math.cos(angle),s=Math.sin(angle);
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            double dx=x+.5-w*.5,dy=y+.5-h*.5;
+            double u=Math.min(iw-1,Math.max(0,c*dx+s*dy+(iw-1)*.5));
+            double v=Math.min(ih-1,Math.max(0,c*dy-s*dx+(ih-1)*.5));
+            int l=Math.min((int)u,iw-2),t=Math.min((int)v,ih-2),k=t*iw+l;
+            u-=l;v-=t;int color=0xff000000;
+            for(int bit=0;bit<=16;bit+=8){
+                double a=((original[k]>>>bit)&255)*(1-u)+((original[k+1]>>>bit)&255)*u;
+                double b=((original[k+iw]>>>bit)&255)*(1-u)+((original[k+iw+1]>>>bit)&255)*u;
+                color|=(int)Math.round(a*(1-v)+b*v)<<bit;
+            }
+            result[y*w+x]=color;
+        }
+        return Bitmap.createBitmap(result,w,h,Bitmap.Config.ARGB_8888);
+    }
+    private void rotationUi()throws Exception{
+        android.content.Context c=getTargetContext();String pkg=c.getPackageName();
+        File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
+        File[] originals=new File[3];JSONArray photos=new JSONArray();
+        Bitmap ref=fixture(0);
+        for(int k=0;k<3;k++){
+            String id="local-photo-"+UUID.randomUUID();originals[k]=new File(folder,id+".bin");
+            Bitmap b=k==0?ref:k==1?turn(ref,1,0):turn(ref,0,-6);
+            try(FileOutputStream f=new FileOutputStream(originals[k])){b.compress(Bitmap.CompressFormat.PNG,100,f);}
+            finally{if(b!=ref)b.recycle();}
+            photos.put(new JSONObject().put("id",id).put("name","湖畔 0"+(k+1)).put("selected",true));
+        }
+        ref.recycle();
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiBatchActivity")
+                .putExtra("batchItems",new JSONObject().put("entries",photos).toString()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            runOnMainSync(()->rowButton(page,0,1).performClick());
+            for(int i=0;i<150&&member(page,"editor")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            Object editor=member(page,"editor");
+            android.view.View root=((android.app.Dialog)member(editor,"dialog")).getWindow().getDecorView();
+            runOnMainSync(()->{
+                button(root,"添加框");((android.widget.RadioButton)member(editor,"protect")).performClick();
+                button(root,"应用选区");
+            });waitForIdleSync();
+            runOnMainSync(()->{
+                rowButton(page,0,2).performClick();
+                ((android.app.AlertDialog)member(page,"copyDialog")).getButton(-3).performClick();
+            });waitForIdleSync();
+            Object review=member(page,"review");require(review!=null,"rotation preview");
+            for(int i=0;i<250&&!(Boolean)member(review,"ready");i++){Thread.sleep(45);waitForIdleSync();}
+            SelectionPreset[] chosen=(SelectionPreset[])member(review,"chosen");
+            require((Boolean)member(review,"ready")&&chosen[0]!=null&&chosen[1]!=null,"turn and tilt proposals");
+            Selection p=chosen[0].selections()[1],q=chosen[1].selections()[1];
+            require(p.protect&&q.protect&&Math.abs(p.left-.43f)<.001&&Math.abs(p.top-.54f)<.001
+                &&Math.abs(p.right-.72f)<.001&&Math.abs(p.bottom-.85f)<.001,"rotated protection");
+            require(q.right-q.left>.32f&&q.top<.28f,"enclosing tilt bounds");
+            Thread.sleep(500);
+            Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"rotation screen");
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.12-rotation.png"))){
+                screen.compress(Bitmap.CompressFormat.PNG,100,out);
+            }finally{screen.recycle();}
+            runOnMainSync(()->((android.view.View)member(review,"apply")).performClick());waitForIdleSync();
+            java.util.List<?> items=(java.util.List<?>)member(page,"items");
+            for(int i=0;i<2;i++){
+                SelectionPreset saved=(SelectionPreset)member(items.get(i+1),"preset");
+                require(Arrays.equals(chosen[i].selections(),SelectionPreset.decode(saved.encode()).selections()),"rotated persistence");
+            }
+            runOnMainSync(()->((android.view.View)member(page,"undoCopy")).performClick());
+            require(((SelectionPreset)member(items.get(1),"preset")).size()==0&&((SelectionPreset)member(items.get(2),"preset")).size()==0,"turn undo");
+            android.util.Log.i("FlipYearAiSmoke","ROTATION_PASS quarter turn, roll, protection, apply, persistence and undo");
+        }finally{runOnMainSync(page::finish);for(File f:originals)f.delete();}
+    }
     private void burst()throws Exception{
         ScaleCheck.verify();
         rejectRepeatedPattern();
@@ -530,11 +601,6 @@ public final class AiSmoke extends Instrumentation {
                     require((Boolean)member(items.get(2),"selected")&&((SelectionPreset)member(items.get(1),"preset")).size()==0,"cancel");
                     continue;
                 }
-                Thread.sleep(450);
-                Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"match screen");
-                try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.11-review.png"))){
-                    screen.compress(Bitmap.CompressFormat.PNG,100,out);
-                }finally{screen.recycle();}
                 android.view.ViewGroup rows=(android.view.ViewGroup)member(review,"list");
                 runOnMainSync(()->button(rows,"套用"));require(chosen[0]==null,"disable proposal");
                 runOnMainSync(()->{button(rows,"套用");((android.view.View)member(review,"apply")).performClick();});waitForIdleSync();
@@ -741,6 +807,7 @@ public final class AiSmoke extends Instrumentation {
             selectionUi();
             batchRegions(input);
             burst();
+            rotationUi();
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){

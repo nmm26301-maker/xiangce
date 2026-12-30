@@ -233,7 +233,7 @@ public final class AiBatchActivity extends Activity {
         }
         if(targets.isEmpty()){toast("请勾选其他需要套用的照片");return;}
         copyDialog=new AlertDialog.Builder(this).setTitle("套用选区 · "+targets.size()+" 张")
-            .setMessage("连拍匹配会调整选框位置和大小，预览时可以手动校正。\n\n按比例套用会直接修改 "+changed.size()+" 张，其中 "+modified+" 张已有选区。")
+            .setMessage("连拍匹配会根据画面方向、位置和大小调整选框。请在预览中核对范围，原片不会旋转。\n\n按比例套用会直接修改 "+changed.size()+" 张，其中 "+modified+" 张已有选区。")
             .setNegativeButton("取消",null)
             .setNeutralButton("连拍匹配",(d,w)->matchArea(from,targets))
             .setPositiveButton("按比例套用",(d,w)->{
