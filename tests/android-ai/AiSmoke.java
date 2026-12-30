@@ -126,6 +126,8 @@ public final class AiSmoke extends Instrumentation {
                     f.setLength(f.length()-3);
                 }
                 if(pass==3){
+                    require(sdk.enhanceToPngResumable(cr,uri,dest,dir,o.withStrength(60),null).reusedTiles==0,"wrong strength reused");
+                    require(dest.delete(),"remove mixed output");
                     Upscaler.Options other=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,50);
                     require(sdk.enhanceToPngResumable(cr,uri,dest,dir,other,null).reusedTiles==0,"wrong parameters reused");
                     require(dest.delete(),"remove alternate output");
@@ -148,6 +150,53 @@ public final class AiSmoke extends Instrumentation {
             }
             android.util.Log.i("FlipYearAiSmoke","RESUME_PASS restored 3/6 tiles, PNG bytes identical, CRC, torn write, changed options, changed source and cleanup");
         }finally{src.delete();ref.delete();dest.delete();Upscaler.clearResumeCache(dir);sentinel.delete();dir.delete();}
+    }
+    private void strengthTest(Upscaler sdk,Bitmap input)throws Exception{
+        ContentResolver cr=getTargetContext().getContentResolver();
+        File source=scratch(".png"),out=scratch(".png");
+        Uri uri=Uri.fromFile(source);
+        Upscaler.Options o=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,25);
+        require(o.strength==100&&o.withStrength(65).strength==65&&o.strength==100,"default and immutable options");
+        for(int bad:new int[]{-1,101}){
+            try{o.withStrength(bad);throw new AssertionError("bad strength accepted");}catch(IllegalArgumentException expected){}
+        }
+        try{
+            try(FileOutputStream f=new FileOutputStream(source)){require(input.compress(Bitmap.CompressFormat.PNG,100,f),"input");}
+            int[] raw=pixels(input);
+            Upscaler.Result pure=sdk.enhance(input,o,null),zero=sdk.enhance(input,o.withStrength(0),null);
+            Upscaler.Result mixed=sdk.enhance(input,o.withStrength(65),null);
+            try{
+                int[] full=pixels(pure.bitmap),blend=pixels(mixed.bitmap);
+                require(Arrays.equals(raw,pixels(zero.bitmap))&&!Arrays.equals(raw,full),"zero endpoint");
+                for(int i=0;i<raw.length;i++)for(int k=0;k<=16;k+=8){
+                    int ref=(((raw[i]>>>k)&255)*35+((full[i]>>>k)&255)*65+50)/100;
+                    require(((blend[i]>>>k)&255)==ref,"65% blend");
+                }
+                sdk.enhanceToPng(cr,uri,out,o.withStrength(65),null);
+                Bitmap decoded=BitmapFactory.decodeFile(out.getPath());
+                try{require(Arrays.equals(blend,pixels(decoded)),"strength stream mismatch");}finally{decoded.recycle();}
+                try(Upscaler.Preview patch=sdk.preview(cr,uri,0f,0f,o.withStrength(65))){
+                    int loads=sdk.modelLoadCount();
+                    int[] initial=pixels(patch.after),ref=new int[32*32];
+                    mixed.bitmap.getPixels(ref,0,32,0,0,32,32);
+                    require(Arrays.equals(initial,ref),"preview strength");
+                    patch.setStrength(0);require(Arrays.equals(pixels(patch.before),pixels(patch.after)),"preview raw");
+                    patch.setStrength(100);pure.bitmap.getPixels(ref,0,32,0,0,32,32);
+                    require(Arrays.equals(ref,pixels(patch.after)),"preview full");
+                    for(int i=0;i<=100;i++)patch.setStrength(i);
+                    patch.setStrength(65);require(Arrays.equals(initial,pixels(patch.after))&&sdk.modelLoadCount()==loads,"preview drift");
+                }
+            }finally{pure.bitmap.recycle();zero.bitmap.recycle();mixed.bitmap.recycle();}
+            Upscaler.Options up=new Upscaler.Options(Upscaler.Model.FAST_PHOTO,Upscaler.Backend.CPU,2,32,2,100000).withStrength(45);
+            Upscaler.Result big=sdk.enhance(input,up,null);
+            try{
+                require(out.delete(),"clear first output");
+                sdk.enhanceToPng(cr,uri,out,up,null);Bitmap actual=BitmapFactory.decodeFile(out.getPath());
+                try{require(Arrays.equals(pixels(big.bitmap),pixels(actual)),"2x blend parity");}finally{actual.recycle();}
+            }finally{big.bitmap.recycle();}
+            require(Arrays.equals(raw,pixels(input)),"input changed");
+        }finally{source.delete();out.delete();}
+        android.util.Log.i("FlipYearAiSmoke","STRENGTH_PASS 0, 65, 100, 101 slider positions, exact preview, 1x and 2x stream parity");
     }
     private void previewTest(Upscaler sdk)throws Exception{
         Bitmap input=Bitmap.createBitmap(131,91,Bitmap.Config.ARGB_8888);
@@ -210,7 +259,7 @@ public final class AiSmoke extends Instrumentation {
                     rows.put(new JSONObject().put("key",row).put("id","device-"+(n+1)).put("name","Photo"+n+".png"));
                     list.put(new JSONObject().put("checkpoint",row).put("token",token).put("name","Photo"+n+".png").put("date","2025-01-02"));
                 }
-                startQueue.invoke(checkpoint,new JSONObject().put("rows",rows).put("book","test"));
+                startQueue.invoke(checkpoint,new JSONObject().put("rows",rows).put("book","test").put("strength",63));
                 batch.invoke(media,"test",list.toString());
                 String token="";
                 for(int i=0;i<200;i++){token=owner.getSharedPreferences("album-media",0).getString("pending","");if(!token.isEmpty())break;Thread.sleep(30);}
@@ -238,6 +287,10 @@ public final class AiSmoke extends Instrumentation {
             java.lang.reflect.Method count=owner.getClass().getDeclaredMethod("selectedCount");count.setAccessible(true);
             Runnable reload=()->{try{restore.invoke(owner);}catch(Exception e){throw new RuntimeException(e);}};
             runOnMainSync(reload);require((Integer)count.invoke(owner)==1,"restore selected");
+            java.lang.reflect.Field field=owner.getClass().getDeclaredField("strength");field.setAccessible(true);
+            Object control=field.get(owner);
+            java.lang.reflect.Method value=control.getClass().getDeclaredMethod("value");value.setAccessible(true);
+            require((Integer)value.invoke(control)==63,"batch strength restore");
             java.lang.reflect.Method writing=queueType.getDeclaredMethod("beforePublish",String.class);writing.setAccessible(true);
             writing.invoke(checkpoint,key);require(key.equals(prefs.getString("aiWritingV1","")),"missing write marker");
             runOnMainSync(reload);require((Integer)count.invoke(owner)==0,"unconfirmed write auto-selected");
@@ -273,6 +326,7 @@ public final class AiSmoke extends Instrumentation {
             streaming(sdk,input);
             resumeTest(sdk,input);
             automatic(sdk,input);
+            strengthTest(sdk,input);
             previewTest(sdk);
             albumTest(input);
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);

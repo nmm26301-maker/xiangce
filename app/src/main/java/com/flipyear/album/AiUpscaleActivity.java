@@ -41,6 +41,8 @@ public final class AiUpscaleActivity extends Activity {
     private TextView status, dimensions, previewLabel;
     private Spinner model, scale, sourceMode, backend, noise;
     private LinearLayout noiseField;
+    private StrengthControl strength;
+    private int resultStrength=100;
     private Button start, stop, compare, saveAlbum, savePhone, detail;
     private DetailCompare detailDialog;
     private TrialDialog trialDialog;
@@ -50,12 +52,12 @@ public final class AiUpscaleActivity extends Activity {
     private void remember(){
         last.edit().putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
             .putInt("scale",scale.getSelectedItemPosition()).putInt("backend",backend.getSelectedItemPosition())
-            .putInt("noise",noise.getSelectedItemPosition()).apply();
+            .putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
     }
     private void loadSettings(){
         if(!loaded||working||saving||!sourceId.equals(last.getString("source","")))return;
         model.setSelection(last.getInt("model",0));scale.setSelection(last.getInt("scale",0));
-        backend.setSelection(last.getInt("backend",0));noise.setSelection(last.getInt("noise",1));sourceMode.setSelection(2);
+        backend.setSelection(last.getInt("backend",0));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
         updateEstimate();status.setText("参数已恢复。点开始高清化，自动检查可复用的区块。");
     }
     private ImageView image;
@@ -117,6 +119,16 @@ public final class AiUpscaleActivity extends Activity {
         });root.addView(detail);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
         addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征"});
+        strength=new StrengthControl(this,100,value->{
+            if(hasResult()&&!working&&!saving){
+                status.setText(value==resultStrength?"当前高清图强度 "+value+"%，可以另存。":
+                    "当前高清图强度 "+resultStrength+"%。请重新处理以应用 "+value+"% 的强度。");
+                saveAlbum.setEnabled(value==resultStrength&&!target.isEmpty());
+                savePhone.setEnabled(value==resultStrength);
+            }
+        });
+        strength.allow(false);root.addView(strength);
+        root.addView(text("向左保留更多原片纹理，向右增强。局部试算时可直接拖动对比。",13));
         addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍"});
         noiseField=new LinearLayout(this);noiseField.setOrientation(LinearLayout.VERTICAL);
         noise=new Spinner(this);
@@ -248,8 +260,8 @@ public final class AiUpscaleActivity extends Activity {
         }
         int sigma=selectedModel()==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         Upscaler.Options options=new Upscaler.Options(selectedModel(),backend.getSelectedItemPosition()==1?
-            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma);
-        trialDialog=new TrialDialog(this,worker,source,beforePreview,options,()->{
+            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value());
+        trialDialog=new TrialDialog(this,worker,source,beforePreview,options,strength::value,()->{
             if(!destroyed)process();
         });
     }
@@ -260,9 +272,10 @@ public final class AiUpscaleActivity extends Activity {
         if(streaming&&selected==Upscaler.Model.PORTRAIT){status.setText("人像模式需要整图检测，请选择原始像素或省内存模式。");return;}
         final int sigma=selected==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
+        final int amount=strength.value();resultStrength=amount;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取处理输入…");updateControls();
-        if(streaming){remember();processStream(selected,use,factor,sigma);return;}
+        if(streaming){remember();processStream(selected,use,factor,sigma,amount);return;}
         worker.execute(()->{
             Bitmap input=null,preview=null;Upscaler.Result enhanced=null;
             activeThread=Thread.currentThread();
@@ -271,7 +284,7 @@ public final class AiUpscaleActivity extends Activity {
                 input=reduced?PhotoDecoder.decode(getContentResolver(),source,1600):decodeFull(factor);
                 if(cancel)throw new CancellationException();
                 try(Upscaler sdk=new Upscaler(this)){
-                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma),(done,total,actual)->{
+                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma).withStrength(amount),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;
@@ -286,21 +299,21 @@ public final class AiUpscaleActivity extends Activity {
                 runOnUiThread(()->{
                     if(destroyed||cancel){if(visual!=ready.bitmap)visual.recycle();ready.bitmap.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
                     result=ready;afterPreview=visual;showingResult=true;refreshPreview();
-                    finishWork("处理完成 · "+modelName(ready.model)+" · "+ready.bitmap.getWidth()+" × "+ready.bitmap.getHeight()+" · "+(ready.backend==Upscaler.Backend.VULKAN?"GPU":"CPU")+(ready.model==Upscaler.Model.PORTRAIT?" · 局部增强 "+ready.facesEnhanced+" 张人脸":"") +"。请确认画面后另存。");
+                    finishWork("处理完成 · 强度 "+amount+"% · "+modelName(ready.model)+" · "+ready.bitmap.getWidth()+" × "+ready.bitmap.getHeight()+" · "+(ready.backend==Upscaler.Backend.VULKAN?"GPU":"CPU")+(ready.model==Upscaler.Model.PORTRAIT?" · 局部增强 "+ready.facesEnhanced+" 张人脸":"") +"。请确认画面后另存。");
                 });
             }catch(CancellationException e){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
             catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("处理未完成："+message(e));});}
             finally{activeThread=null;Thread.interrupted();if(input!=null)input.recycle();if(preview!=null&&(enhanced==null||preview!=enhanced.bitmap))preview.recycle();if(enhanced!=null)enhanced.bitmap.recycle();}
         });
     }
-    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma){
+    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma,int amount){
         worker.execute(()->{
             File file=null;Bitmap visual=null;activeThread=Thread.currentThread();
             try{
                 file=staged(this,UUID.randomUUID().toString());
                 Upscaler.StreamResult r;
                 try(Upscaler sdk=new Upscaler(this)){
-                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma),(done,total,actual)->{
+                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
@@ -319,7 +332,7 @@ public final class AiUpscaleActivity extends Activity {
                     if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止。用相同参数重试可复用缓存中完整的区块行。");return;}
                     streamedFile=ready;streamedResult=r;afterPreview=pv;showingResult=true;refreshPreview();
                     last.edit().clear().apply();
-                    finishWork("原像素分块完成"+(r.reusedTiles>0?" · 已复用 "+r.reusedTiles+" 个区块":"")+" · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
+                    finishWork("原像素分块完成 · 强度 "+amount+"%"+(r.reusedTiles>0?" · 已复用 "+r.reusedTiles+" 个区块":"")+" · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
                 });
             }catch(CancellationException stopped){runOnUiThread(()->{if(!destroyed)finishWork("已停止。用相同参数重试可复用缓存中完整的区块行。");});}
             catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("分块处理未完成："+message(e));});}
@@ -338,8 +351,9 @@ public final class AiUpscaleActivity extends Activity {
         restoreSettings.setVisibility(idle&&sourceId!=null&&sourceId.equals(last.getString("source",""))?View.VISIBLE:View.GONE);
         String[] partial=idle?resumeDir().list():null;
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
+        strength.allow(idle);boolean current=resultStrength==strength.value();
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
-        detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&hasResult());
+        detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&current&&hasResult());
     }
     private void refreshPreview(){
         image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);

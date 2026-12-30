@@ -21,9 +21,11 @@ final class TrialDialog {
     private final DetailCompare.Split split;
     private final TextView status;
     private final Button apply;
+    private Upscaler.Preview patch;
+    private final StrengthControl strength;
     private volatile int generation;
     private volatile boolean closed;
-    TrialDialog(Activity a,Executor executor,Uri input,Bitmap small,Upscaler.Options settings,Runnable process){
+    TrialDialog(Activity a,Executor executor,Uri input,Bitmap small,Upscaler.Options settings,java.util.function.IntConsumer change,Runnable process){
         owner=a;worker=executor;uri=input;options=settings;sdk=new Upscaler(a);
         dialog=new Dialog(a,android.R.style.Theme_Material_Light_NoActionBar);
         LinearLayout root=new LinearLayout(a);root.setOrientation(LinearLayout.VERTICAL);
@@ -42,7 +44,12 @@ final class TrialDialog {
         });
         status=label("",14);root.addView(status);
         split=new DetailCompare.Split(a);root.addView(split,new LinearLayout.LayoutParams(-1,0,1.65f));
-        root.addView(label("左侧原图      右侧高清图",13));
+        root.addView(label("左侧原图      右侧为当前强度的效果",13));
+        strength=new StrengthControl(a,settings.strength,value->{
+            change.accept(value);
+            if(!closed&&patch!=null){patch.setStrength(value);split.invalidate();}
+        });
+        root.addView(strength);
         LinearLayout buttons=new LinearLayout(a);
         Button back=new Button(a);back.setText("调整参数");back.setOnClickListener(v->dismiss());
         buttons.addView(back,new LinearLayout.LayoutParams(0,dp(52),1));
@@ -54,12 +61,16 @@ final class TrialDialog {
     private int dp(float n){return Math.round(owner.getResources().getDisplayMetrics().density*n);}
     private TextView label(String s,int size){TextView v=new TextView(owner);v.setText(s);v.setTextSize(size);v.setTextColor(0xff24362e);v.setPadding(0,dp(4),0,dp(4));return v;}
     void dismiss(){release();dialog.dismiss();}
+    private void clearPatch(){
+        split.replace(null,null);
+        if(patch!=null){patch.close();patch=null;}
+    }
     private void release(){
-        if(closed)return;closed=true;generation++;overview.setImageDrawable(null);split.replace(null,null);sdk.close();
+        if(closed)return;closed=true;generation++;overview.setImageDrawable(null);clearPatch();sdk.close();
     }
     private void load(float x,float y){
         if(closed)return;
-        int g=++generation;apply.setEnabled(false);split.replace(null,null);
+        int g=++generation;apply.setEnabled(false);clearPatch();
         overview.point(x,y);status.setText("正在试算选中区域…");
         worker.execute(()->{
             if(closed||generation!=g)return;
@@ -67,7 +78,7 @@ final class TrialDialog {
                 Upscaler.Preview p=sdk.preview(owner.getContentResolver(),uri,x,y,options);
                 owner.runOnUiThread(()->{
                     if(closed||generation!=g){p.close();return;}
-                    split.replace(p.before,p.after);overview.showPatch(p);apply.setEnabled(true);
+                    patch=p;p.setStrength(strength.value());split.replace(p.before,p.after);overview.showPatch(p);apply.setEnabled(true);
                     status.setText(AiUpscaleActivity.modelName(p.model)+" · "+p.scale+" 倍 · "+(p.backend==Upscaler.Backend.CPU?"CPU":"GPU")+" · "+p.before.getWidth()+" × "+p.before.getHeight()+" 原始像素");
                 });
             }catch(Exception|OutOfMemoryError error){

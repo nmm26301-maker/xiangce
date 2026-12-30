@@ -57,7 +57,7 @@ final class RegionPng {
                                 for(int x=0;x<w;x+=tile){
                                     check.run();
                                     int cw=Math.min(tile,w-x),rowWidth=cw*o.scale;
-                                    int[] out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null);
+                                    int[] out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null,null);
                                     for(int row=0;row<rows;row++)System.arraycopy(out,row*rowWidth,strip,row*ow+x*o.scale,rowWidth);
                                     if(progress!=null)progress.onProgress(++done,total,backend);
                                 }
@@ -74,7 +74,7 @@ final class RegionPng {
         }finally{if(owns&&!success)output.delete();}
     }
     static int[] tilePixels(BitmapRegionDecoder decoder,int orientation,int rw,int rh,int x,int y,int cw,int ch,
-                            long handle,Upscaler.Options o,Bitmap before)throws IOException,UpscaleException{
+                            long handle,Upscaler.Options o,Bitmap before,int[] baseline)throws IOException,UpscaleException{
         int w=orientation>=5?rh:rw,h=orientation>=5?rw:rh,pad=Upscaler.padding(o.model);
         int x0=Math.max(0,x-pad),y0=Math.max(0,y-pad);
         int x1=Math.min(w,x+cw+pad),y1=Math.min(h,y+ch+pad),pw=x1-x0,ph=y1-y0;
@@ -87,6 +87,7 @@ final class RegionPng {
         if(before!=null)before.setPixels(src,(y-y0)*pw+x-x0,pw,0,0,cw,ch);
         int[] out=NativeBridge.infer(handle,src,pw,ph,x-x0,y-y0,cw,ch,o.scale,o.noiseSigma);
         if(out==null||out.length!=cw*ch*o.scale*o.scale)throw new UpscaleException("Region inference failed");
+        DetailBlend.apply(out,src,pw,ph,x-x0,y-y0,cw,ch,o.scale,o.strength,baseline);
         return out;
     }
     static Upscaler.Preview preview(ContentResolver resolver,Uri source,float fx,float fy,Upscaler.Options o,
@@ -112,9 +113,10 @@ final class RegionPng {
                 if(o.model==Upscaler.Model.DENOISE){if((x&1)!=0){x--;cw++;}if((y&1)!=0){y--;ch++;}}
                 if((long)cw*ch*o.scale*o.scale>o.maxOutputPixels)throw new IllegalArgumentException("Preview exceeds pixel limit");
                 check.run();a=Bitmap.createBitmap(cw,ch,Bitmap.Config.ARGB_8888);
-                int[] enhanced=tilePixels(d,orientation,rw,rh,x,y,cw,ch,handle,o,a);
-                check.run();b=Bitmap.createBitmap(enhanced,cw*o.scale,ch*o.scale,Bitmap.Config.ARGB_8888);
-                Upscaler.Preview preview=new Upscaler.Preview(a,b,backend,o,x,y,w,h);
+                int[] original=new int[cw*ch*o.scale*o.scale];
+                int[] enhanced=tilePixels(d,orientation,rw,rh,x,y,cw,ch,handle,o,a,original);
+                check.run();b=Bitmap.createBitmap(cw*o.scale,ch*o.scale,Bitmap.Config.ARGB_8888);
+                Upscaler.Preview preview=new Upscaler.Preview(a,b,backend,o,x,y,w,h,original,enhanced);
                 success=true;return preview;
             }finally{d.recycle();if(!success){if(a!=null)a.recycle();if(b!=null)b.recycle();}}
         }

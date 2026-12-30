@@ -8,7 +8,7 @@ import java.util.concurrent.CancellationException;
 /** Conservative face-local detail filter, not a generative face restoration model. */
 final class PortraitDetail {
     private PortraitDetail() {}
-    static int enhance(Bitmap input, Bitmap output) {
+    static int enhance(Bitmap input, Bitmap output,int strength) {
         Bitmap reduced=null, rgb=null;
         int count=0;
         try {
@@ -30,14 +30,14 @@ final class PortraitDetail {
                 float cx=center.x*sx, cy=(center.y+face.eyesDistance()*.35f)*sy;
                 float rx=face.eyesDistance()*1.15f*sx, ry=face.eyesDistance()*1.50f*sy;
                 if(rx<8||ry<8||rx>600||ry>600)continue;
-                if(apply(output,cx,cy,rx,ry))count++;
+                if(apply(output,cx,cy,rx,ry,strength))count++;
             }
         }catch(CancellationException cancelled){throw cancelled;}
         catch(RuntimeException|OutOfMemoryError unavailable){/* Retain the already enhanced photo. */}
         finally{if(rgb!=null&&rgb!=reduced&&rgb!=input)rgb.recycle();if(reduced!=null&&reduced!=input)reduced.recycle();}
         return count;
     }
-    private static boolean apply(Bitmap target,float cx,float cy,float rx,float ry){
+    private static boolean apply(Bitmap target,float cx,float cy,float rx,float ry,int strength){
         int l=Math.max(0,(int)Math.floor(cx-rx)-1),t=Math.max(0,(int)Math.floor(cy-ry)-1);
         int r=Math.min(target.getWidth(),(int)Math.ceil(cx+rx)+2),b=Math.min(target.getHeight(),(int)Math.ceil(cy+ry)+2);
         int w=r-l,h=b-t;if(w<3||h<3)return false;
@@ -49,7 +49,7 @@ final class PortraitDetail {
                 int i=y*w+x,p=src[i],a=p>>>24;if(a==0)continue;
                 float dx=(x+l-cx)/rx,dy=(y+t-cy)/ry,d=dx*dx+dy*dy;
                 if(d>=1f)continue;
-                float gain=.30f*Math.min(1f,(1f-d)*2.5f);
+                float gain=.30f*(strength/100f)*Math.min(1f,(1f-d)*2.5f);
                 int value=p&0xff000000;
                 for(int shift=0;shift<=16;shift+=8){
                     int c=(p>>>shift)&255;

@@ -1,6 +1,29 @@
-# FlipYear Upscale Android SDK 1.6.0
+# FlipYear Upscale Android SDK 1.7.0
 
 独立的 Android AAR 图片超分辨率开发库。真实使用 Real-ESRGAN 模型，不调用任何付费接口，运行时不需要网络权限。可接入 FlipYear 或其他 Android 原生应用。
+
+## 1.7.0 调整增强强度
+
+FlipYear 2.16.6 的单张、局部试算和批量页增加 AI 强度滑块。默认 100% 保持原有输出。0% 保留原图像素颜色，2 倍或 4 倍时用双线性插值放大。中间值按比例混合原片和模型结果。强度不会改变输出尺寸，也不会减少整张照片的模型推理量。人像模式的局部锐化增益也随强度降低。
+
+在单张页点先试一小块，选取发丝、文字或衣物纹理。拖动强度滑块可即时更新右侧画面，左侧仍为原片。点处理整张沿用当前值。已完成整图后再改强度，需重新处理才能保存新效果。批量页全批使用同一个强度。恢复任务时沿用已记录的强度，旧记录默认 100%。
+
+```java
+Upscaler.Options options = Upscaler.Options.automatic(2).withStrength(65);
+try (Upscaler sdk = new Upscaler(context)) {
+    try (Upscaler.Preview preview = sdk.preview(
+            context.getContentResolver(), uri, 0.5f, 0.5f, options)) {
+        preview.setStrength(45);
+        // preview.after 原位更新，不重复推理。界面使用期间请保持 preview 有效。
+    }
+    Upscaler.StreamResult result = sdk.enhanceToPngResumable(
+        context.getContentResolver(), uri, output, cache, options.withStrength(45), null);
+}
+```
+
+- withStrength 接受 0 到 100 的整数，返回新的参数对象。原有构造方法、工厂和接口继续可用。
+- 在工作线程调用整图处理和首次试算。显示期间由同一线程串行调用 setStrength 和 close。滑块变化后让显示 preview.after 的控件重绘。关闭预览会释放位图，不要继续使用。
+- 预览单独调整不会改写 Options。整图处理需显式传入相同强度。续算缓存按强度区分，100% 沿用 1.6.0 的缓存格式。独立降噪的噪声参数与最终输出混合比例可分别设置。
 
 ## 1.6.0 大图中断续算
 
@@ -40,7 +63,7 @@ try (Upscaler sdk = new Upscaler(context);
 - 使用支持区域解码且可重复打开的原图。自动模式另取中心样本判断模型。局部边界和硬件可能使结果与整图略有差异。人像模式依赖全图检测，不能试算。宿主的缩小输入选项也不启用试算。
 - 在 FlipYear 单张页选择先试一小块，点选上图位置，拖动下图分界线对比。确认后再处理整张。
 
-### FlipYear 2.16.5 批量任务
+### FlipYear 2.16.6 批量任务
 
 批量页可暂停和继续，暂停在区块之间生效，保持页面打开。重新进入可点恢复上次选择，仅记录最近一批，最多 50 张。记录保存在应用私有空间，含原图标识、文件名、来源和参数，可自行清除。手机文件授权失效后需要重新选择。跨次恢复时，参数和原图一致且缓存仍有效，可复用已算完的整行区块。
 
@@ -59,10 +82,10 @@ try (Upscaler sdk = new Upscaler(context);
 
 ## 接入
 
-把 `FlipYear-Upscale-SDK-1.6.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
+把 `FlipYear-Upscale-SDK-1.7.0.aar` 放入应用的 `app/libs/`，在 app/build.gradle 的 dependencies 中加入：
 
 ```groovy
-implementation files('libs/FlipYear-Upscale-SDK-1.6.0.aar')
+implementation files('libs/FlipYear-Upscale-SDK-1.7.0.aar')
 ```
 
 独立 AAR 不要求宿主额外依赖、联网权限或云端 API。宿主 minSdk 必须至少 26。若宿主设置了 abiFilters，请包含实际目标 ABI。不要将同一个 SDK 重复引用。
@@ -97,7 +120,7 @@ new Upscaler.Options(
 ```
 缩放倍率 1、2、4；tile 32~160；CPU 线程 1~8；最大结果像素 1~64,000,000。实际内存保护可能进一步限制输出。CPU 推理较慢，大照片应优先 1 倍修复/2 倍或降低待处理尺寸。透明通道按原图最近邻保留；RGB 神经网络输出按 sRGB 解释。批量处理按顺序提交，单次最多 8 个等待任务，宿主应逐张释放输出 Bitmap。
 
-## FlipYear 2.16.5 实际接入
+## FlipYear 2.16.6 实际接入
 
 相册照片详情页已新增 AI 高清化按钮，读取原片解码后的 Bitmap 而不是相册缩略图；可选择模型、倍率、原始或省内存输入，处理方式，显示进度和取消按钮。用户确认后可另存至同一本相册（独立记录）或手机相册；原片及现有记录保留。不要覆盖原片 URI、修改原片文件或自动删除原片。动态照片输出仅为静态高清副本，不替代动态原文件。PNG 不自动复制 EXIF/GPS；保存时间、相册信息及元数据由宿主决定。高分辨率资源的区域预览和导出由宿主继续负责。
 
@@ -111,7 +134,7 @@ new Upscaler.Options(
 4. 将各 ABI 的 jni/<abi>/libflipyear_upscale.so 放入 APK 的 lib/<abi>/ 下，使用不压缩方式、16KB 对齐后签名。
 5. 继续使用原 FlipYear 签名、包名及版本管理方式；不要改动原片文件或原有数据库记录。
 
-上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.5 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
+上述是集成步骤，独立 AAR 自身不包含相册页面；FlipYear 2.16.6 的宿主代码单独提供 UI。请勿在主线程等待 Future.get()，也勿在处理结束前回收/修改输入 Bitmap。
 
 ## 可复现构建
 
