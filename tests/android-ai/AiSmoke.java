@@ -18,6 +18,7 @@ import java.io.FileOutputStream;
 import java.util.UUID;
 import com.flipyear.upscale.Upscaler;
 import com.flipyear.upscale.Selection;
+import com.flipyear.upscale.SelectionPreset;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.CancellationException;
@@ -295,10 +296,6 @@ public final class AiSmoke extends Instrumentation {
                 button(root,"添加框");
             });
             waitForIdleSync();Thread.sleep(350);
-            Bitmap screen=getUiAutomation().takeScreenshot();
-            if(screen!=null)try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.8-selection.png"))){
-                screen.compress(Bitmap.CompressFormat.PNG,100,out);
-            }finally{screen.recycle();}
             runOnMainSync(()->{
                 ((android.view.ViewGroup)member(dialog,"choices")).getChildAt(1).performClick();
                 button(root,"应用选区");
@@ -391,6 +388,102 @@ public final class AiSmoke extends Instrumentation {
             }
         }finally{input.recycle();src.delete();}
         android.util.Log.i("FlipYearAiSmoke","TILE_PREVIEW_PASS edge parity, reuse, release, 2x");
+    }
+    private android.view.View rowButton(Activity page,int row,int index){
+        return ((android.view.ViewGroup)((android.view.ViewGroup)member(page,"list")).getChildAt(row)).getChildAt(index);
+    }
+    private void clickCopy(Activity page){
+        runOnMainSync(()->{
+            rowButton(page,0,2).performClick();
+            ((android.app.AlertDialog)member(page,"copyDialog")).getButton(-1).performClick();
+        });
+        waitForIdleSync();
+    }
+    private void batchRegions(Bitmap input)throws Exception{
+        android.content.Context c=getTargetContext();String pkg=c.getPackageName();
+        File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
+        File[] originals=new File[3];
+        String testId=UUID.randomUUID().toString();
+        JSONArray photos=new JSONArray();
+        for(int k=0;k<3;k++){
+            String id="local-photo-"+UUID.randomUUID();originals[k]=new File(folder,id+".bin");
+            try(FileOutputStream f=new FileOutputStream(originals[k])){input.compress(Bitmap.CompressFormat.PNG,100,f);}
+            photos.put(new JSONObject().put("id",id).put("name","连拍0"+(k+1)+".png").put("selected",k!=2));
+        }
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiBatchActivity")
+                .putExtra("batchItems",new JSONObject().put("entries",photos).toString()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        android.content.SharedPreferences prefs=c.getSharedPreferences("album-media",0);
+        try{
+            runOnMainSync(()->rowButton(page,0,1).performClick());
+            for(int i=0;i<150&&member(page,"editor")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            Object dialog=member(page,"editor");require(dialog!=null,"batch editor missing");
+            android.view.View root=((android.app.Dialog)member(dialog,"dialog")).getWindow().getDecorView();
+            runOnMainSync(()->{
+                button(root,"添加框");((android.widget.RadioButton)member(dialog,"protect")).performClick();
+                button(root,"应用选区");
+            });
+            waitForIdleSync();
+            java.util.List<?> items=(java.util.List<?>)member(page,"items");
+            SelectionPreset first=(SelectionPreset)member(items.get(0),"preset");
+            require(first.size()==2&&first.selections()[1].protect,"batch editor regions");
+            clickCopy(page);
+            require(member(items.get(1),"preset")==first&&((SelectionPreset)member(items.get(2),"preset")).size()==0,"unselected changed");
+            runOnMainSync(()->((android.view.View)member(page,"undoCopy")).performClick());
+            require(((SelectionPreset)member(items.get(1),"preset")).size()==0,"undo shared regions");
+            clickCopy(page);
+            runOnMainSync(()->rowButton(page,2,0).performClick());
+            waitForIdleSync();Thread.sleep(400);
+            Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"batch screenshot");
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.9-batch.png"))){
+                screen.compress(Bitmap.CompressFormat.PNG,100,out);
+            }finally{screen.recycle();}
+            java.lang.reflect.Method encode=page.getClass().getDeclaredMethod("encodeItem",items.get(0).getClass());encode.setAccessible(true);
+            JSONArray rows=new JSONArray();
+            for(Object item:items)rows.put(((JSONObject)encode.invoke(page,item)).put("name","连拍0"+(rows.length()+1)+"_"+testId+".png"));
+            JSONObject job=new JSONObject().put("rows",rows).put("regionVersion",1).put("mode",4).put("backend",1);
+            String valid=job.toString();
+            rows.getJSONObject(1).put("regions","bad");
+            prefs.edit().putString("aiQueueV1",job.toString()).commit();
+            runOnMainSync(()->call(page,"restoreQueue"));
+            require((Boolean)member(items.get(1),"invalid")&&!(Boolean)member(items.get(1),"selected"),"unsafe restore");
+            prefs.edit().putString("aiQueueV1",valid).commit();
+            runOnMainSync(()->call(page,"restoreQueue"));waitForIdleSync();
+            require(Arrays.equals(first.selections(),((SelectionPreset)member(items.get(1),"preset")).selections()),"restore shared regions");
+            require(((SelectionPreset)member(items.get(2),"preset")).size()==0,"restore full");
+            runOnMainSync(()->((android.view.View)member(page,"start")).performClick());
+            for(int n=0;n<500&&(Boolean)member(page,"busy");n++){Thread.sleep(60);waitForIdleSync();}
+            String log=((android.widget.TextView)member(page,"log")).getText().toString();
+            require(!(Boolean)member(page,"busy")&&!prefs.contains("aiQueueV1"),"batch incomplete "+log);
+            ContentResolver cr=c.getContentResolver();
+            Uri table=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            int count=0;int[][] results=new int[3][];
+            try(android.database.Cursor cur=cr.query(table,new String[]{"_id","_display_name"},"_display_name LIKE ?",new String[]{"连拍0%"+testId+"_AI_1x_%.png"},null)){
+                while(cur.moveToNext()){
+                    String name=cur.getString(1);int index=name.charAt(3)-'1';
+                    if(index<0||index>=3||!name.startsWith("连拍0"+(index+1)+"_"+testId+"_AI_1x_"))continue;
+                    Uri uri=android.content.ContentUris.withAppendedId(table,cur.getLong(0));
+                    try(java.io.InputStream in=cr.openInputStream(uri)){
+                        Bitmap png=BitmapFactory.decodeStream(in);results[index]=pixels(png);png.recycle();count++;
+                    }finally{cr.delete(uri,null,null);}
+                }
+            }
+            require(count==3&&Arrays.equals(results[0],results[1]),"batch copies "+count+" "+log);
+            int[] raw=pixels(input);int changed=0;
+            for(int j=0;j<raw.length;j++){
+                float x=(j%input.getWidth()+.5f)/input.getWidth(),y=(j/input.getWidth()+.5f)/input.getHeight();
+                boolean include=false,protect=false;
+                for(Selection q:first.selections())if(x>=q.left&&x<q.right&&y>=q.top&&y<q.bottom){
+                    if(q.protect)protect=true;else include=true;
+                }
+                if(!include||protect)require(results[0][j]==raw[j],"changed protected pixel");
+                else if(results[0][j]!=raw[j])changed++;
+            }
+            require(changed>0&&!Arrays.equals(results[0],results[2]),"full frame vs preset");
+            android.util.Log.i("FlipYearAiSmoke","BATCH_REGIONS_PASS edit, copy, undo, unchecked, resume, invalid record, 3 MediaStore exports, protected pixels "+changed);
+        }finally{
+            prefs.edit().remove("aiQueueV1").remove("aiWritingV1").commit();
+            runOnMainSync(page::finish);for(File file:originals)file.delete();
+        }
     }
     private void albumTest(Bitmap input)throws Exception{
         String pkg=getTargetContext().getPackageName();
@@ -499,6 +592,7 @@ public final class AiSmoke extends Instrumentation {
             previewTest(sdk);
             albumTest(input);
             selectionUi();
+            batchRegions(input);
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){

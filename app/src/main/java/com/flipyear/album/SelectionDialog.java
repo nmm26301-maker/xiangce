@@ -143,6 +143,7 @@ final class SelectionDialog {
     private void update(){
         box.invalidate();hint.setText("暗色保留原图  ·  "+(active+1)+" 号框"+(box.protect?"向外":"向内")+"过渡 "+box.fade+"%");
     }
+    void onClose(Runnable action){dialog.setOnDismissListener(d->action.run());}
     void dismiss(){dialog.dismiss();}
     private final class Box extends View{
         private final Bitmap image;

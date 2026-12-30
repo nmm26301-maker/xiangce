@@ -4,7 +4,7 @@ sdk="${ANDROID_HOME:?}"
 bt="$sdk/build-tools/35.0.0"; jar="$sdk/platforms/android-35/android.jar"
 temp=$(mktemp -d);trap 'rm -rf "$temp"' EXIT
 mkdir "$temp/classes" "$temp/dex"
-unzip -p upscale-sdk/dist/FlipYear-Upscale-SDK-1.9.0.aar classes.jar > "$temp/sdk.jar"
+unzip -p upscale-sdk/dist/FlipYear-Upscale-SDK-1.10.0.aar classes.jar > "$temp/sdk.jar"
 javac --release 8 -cp "$jar:$temp/sdk.jar" -d "$temp/classes" tests/android-ai/AiSmoke.java
 jar cf "$temp/test.jar" -C "$temp/classes" .
 "$bt/d8" --min-api 26 --lib "$jar" --classpath "$temp/sdk.jar" --output "$temp/dex" "$temp/test.jar"
@@ -12,11 +12,11 @@ jar cf "$temp/test.jar" -C "$temp/classes" .
 (cd "$temp/dex" && zip -q "$temp/test-unsigned.apk" classes.dex)
 "$bt/zipalign" -f 4 "$temp/test-unsigned.apk" "$temp/test-aligned.apk"
 "$bt/apksigner" sign --ks signing/flipyear-debug.jks --ks-pass pass:android --ks-key-alias androiddebugkey --out "$temp/test.apk" "$temp/test-aligned.apk"
-adb install -r FlipYear-v2.16.8.apk
+adb install -r FlipYear-v2.16.9.apk
 adb install -r "$temp/test.apk"
 adb shell am instrument -w -r com.flipyear.album.tests/.AiSmoke | tee "$temp/result"
 adb logcat -d -s FlipYearAiSmoke:I || true
 grep -q AI_SMOKE_PASS "$temp/result"
 grep -q 'INSTRUMENTATION_CODE: -1' "$temp/result"
 
-adb pull /sdcard/Android/data/com.flipyear.album/files/FlipYear-v2.16.8-selection.png FlipYear-v2.16.8-selection.png
+adb pull /sdcard/Android/data/com.flipyear.album/files/FlipYear-v2.16.9-batch.png FlipYear-v2.16.9-batch.png
