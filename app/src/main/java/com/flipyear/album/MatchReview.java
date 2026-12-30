@@ -13,7 +13,7 @@ import java.util.concurrent.*;
 /** The batch remains untouched until the user confirms the reviewed proposals. */
 final class MatchReview {
     interface Input {
-        Bitmap preview(int index)throws IOException;
+        Bitmap preview(int index,int edge)throws IOException;
         String name(int index);
         void commit(SelectionPreset[] proposals);
     }
@@ -24,7 +24,11 @@ final class MatchReview {
     private final TextView note;
     private final Button apply;
     private final SelectionPreset[] chosen;
-    private boolean ready;
+    private final SelectionPreset reference;
+    private final ExecutorService worker;
+    private SelectionDialog editor;
+    private Future<?> decode;
+    private boolean ready,loading;
     private volatile boolean closed;
     private Future<?> task;
     private static final int GREEN=0xff216149, INK=0xff1d352b;
@@ -41,11 +45,11 @@ final class MatchReview {
         fill(b,main?GREEN:0xffe3ebe6);b.setTextColor(main?Color.WHITE:INK);return b;
     }
     MatchReview(Activity a,ExecutorService worker,SelectionPreset source,int count,Input in,Runnable release){
-        owner=a;input=in;chosen=new SelectionPreset[count];dialog=new Dialog(a,android.R.style.Theme_Material_Light_NoActionBar);
+        owner=a;input=in;this.worker=worker;reference=source;chosen=new SelectionPreset[count];dialog=new Dialog(a,android.R.style.Theme_Material_Light_NoActionBar);
         LinearLayout root=new LinearLayout(a);root.setOrientation(1);root.setBackgroundColor(0xfff7f6f0);
         root.setPadding(dp(14),dp(10),dp(14),dp(10));
         TextView title=text("连拍选区匹配",22,INK);title.setTypeface(null,Typeface.BOLD);root.addView(title);
-        root.addView(text("绿色增强，橙色保护。请逐张核对位置。",13,GREEN));
+        root.addView(text("绿框增强，橙框保护。点目标图可校正。",13,GREEN));
         ScrollView scroll=new ScrollView(a);list=new LinearLayout(a);list.setOrientation(1);scroll.addView(list);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         note=text("正在读取参考图…",13,INK);note.setPadding(0,dp(5),0,dp(6));root.addView(note);
@@ -54,11 +58,11 @@ final class MatchReview {
         actions.addView(cancel,new LinearLayout.LayoutParams(0,dp(46),1));
         apply=button("匹配中",true);apply.setEnabled(false);apply.setAlpha(.55f);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),2);lp.leftMargin=dp(8);actions.addView(apply,lp);
-        apply.setOnClickListener(v->{if(ready&&!closed){input.commit(chosen.clone());dismiss();}});
+        apply.setOnClickListener(v->{if(ready&&!closed&&!loading&&editor==null){input.commit(chosen.clone());dismiss();}});
         dialog.setContentView(root);dialog.setOnDismissListener(d->{stop();release.run();});dialog.show();
         task=worker.submit(()->process(source));
     }
-    private void stop(){closed=true;if(task!=null)task.cancel(true);}
+    private void stop(){closed=true;if(task!=null)task.cancel(true);if(decode!=null)decode.cancel(true);if(editor!=null)editor.dismiss();}
     void dismiss(){stop();dialog.dismiss();}
     private static RegionMatcher.Frame frame(Bitmap b){
         int w=b.getWidth(),h=b.getHeight();int[] pixels=new int[w*h];b.getPixels(pixels,0,w,0,0,w,h);
@@ -66,13 +70,13 @@ final class MatchReview {
     }
     private void process(SelectionPreset source){
         try{
-            Bitmap ref=input.preview(-1);
+            Bitmap ref=input.preview(-1,256);
             RegionMatcher.Frame a=frame(ref);publish(-1,ref,source,"参考图");
             for(int i=0;i<chosen.length&&!closed;i++){
                 Bitmap target=null;
                 try{
-                    target=input.preview(i);
-                    RegionMatcher.Result result=RegionMatcher.match(a,frame(target),source);
+                    target=input.preview(i,256);
+                    RegionMatcher.Result result=RegionMatcher.matchWithScale(a,frame(target),source);
                     publish(i,target,result.preset,reason(result.status));
                 }catch(CancellationException e){return;}
                 catch(Exception e){publish(i,null,null,"读取失败");}
@@ -97,49 +101,99 @@ final class MatchReview {
     private void update(){
         if(!ready)return;
         int n=0;for(SelectionPreset p:chosen)if(p!=null)n++;
-        apply.setEnabled(n>0);apply.setAlpha(n>0?1f:.55f);apply.setText("套用 "+n+" 张");
+        apply.setEnabled(n>0&&!loading);apply.setAlpha(n>0&&!loading?1f:.55f);apply.setText("套用 "+n+" 张");
         int excluded=chosen.length-n;
-        note.setText(n==0?"未选中匹配结果，取消可保留原批次。":
+        note.setText(n==0?"可手动框选，或取消并保留原批次。":
             "勾选项会替换原选区。"+(excluded==0?"可在批量页撤销。":"其余 "+excluded+" 张保留原设置并取消勾选。"));
     }
-    private Bitmap overlay(Bitmap b,SelectionPreset preset){
-        if(b==null||preset==null)return b;
-        Bitmap preview=b.isMutable()?b:b.copy(Bitmap.Config.ARGB_8888,true);
-        if(preview!=b)b.recycle();
-        if(preset!=null){
-            Canvas c=new Canvas(preview);Paint line=new Paint(Paint.ANTI_ALIAS_FLAG);line.setStyle(Paint.Style.STROKE);
-            int w=preview.getWidth(),h=preview.getHeight();
-            for(Selection box:preset.selections()){
-                RectF r=new RectF(box.left*w,box.top*h,box.right*w,box.bottom*h);
-                float unit=Math.max(1f,Math.max(w,h)/110f);
-                line.setColor(0xb0001610);line.setStrokeWidth(2.2f*unit);c.drawRect(r,line);
-                line.setColor(box.protect?0xffffa338:0xff4af0ad);line.setStrokeWidth(1.3f*unit);c.drawRect(r,line);
+    private String summary(SelectionPreset preset){
+        if(preset.size()==0)return "全图";
+        Selection[] from=reference.selections(),to=preset.selections();
+        int low=999,high=0;
+        for(int i=0;i<from.length;i++){
+            int scale=Math.round(100f*(to[i].right-to[i].left)/(from[i].right-from[i].left));
+            low=Math.min(low,scale);high=Math.max(high,scale);
+        }
+        if(low==100&&high==100)return "位置匹配";
+        return "框宽 "+low+"%"+(low==high?"":" 至 "+high+"%");
+    }
+    // Keep the bitmap clean so reopening a corrected row never bakes in old outlines.
+    private final class Preview extends ImageView {
+        SelectionPreset area;
+        final Paint stroke=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Preview(Bitmap b,SelectionPreset p){
+            super(MatchReview.this.owner);area=p;
+            setScaleType(ScaleType.FIT_CENTER);setImageBitmap(b);stroke.setStyle(Paint.Style.STROKE);
+        }
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);if(area==null||getDrawable()==null)return;
+            Rect bounds=getDrawable().getBounds();
+            for(Selection box:area.selections()){
+                RectF r=new RectF(box.left*bounds.width(),box.top*bounds.height(),box.right*bounds.width(),box.bottom*bounds.height());
+                getImageMatrix().mapRect(r);
+                stroke.setColor(0xb5001610);stroke.setStrokeWidth(dp(3));c.drawRect(r,stroke);
+                stroke.setColor(box.protect?0xffffa338:0xff4af0ad);stroke.setStrokeWidth(dp(2));c.drawRect(r,stroke);
             }
         }
-        return preview;
     }
-    private void publish(int i,Bitmap original,SelectionPreset preset,String message){
-        Bitmap b=overlay(original,preset);
+    private void edit(int i,Preview image,CheckBox use,Button adjust,TextView status){
+        if(!ready||closed||loading||editor!=null){
+            if(!ready)Toast.makeText(owner,"请等待本批匹配完成",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        loading=true;update();adjust.setText("读取中");
+        decode=worker.submit(()->{
+            try{
+                Bitmap large=input.preview(i,1000);
+                owner.runOnUiThread(()->{
+                    if(closed||owner.isDestroyed()||owner.isFinishing()){large.recycle();return;}
+                    loading=false;update();adjust.setText(image.area==null?"手动框选":"校正选区");
+                    SelectionPreset initial=image.area==null?reference:image.area;
+                    editor=new SelectionDialog(owner,large,initial.selections(),boxes->{
+                        if(closed)return;
+                        image.area=new SelectionPreset(boxes);image.invalidate();
+                        chosen[i]=image.area;use.setEnabled(true);use.setChecked(true);
+                        adjust.setText("校正选区");
+                        status.setText(boxes.length==0?"已选全图":"已校正 · "+boxes.length+" 框");
+                        status.setTextColor(GREEN);update();
+                    });
+                    editor.onClose(()->{large.recycle();editor=null;});
+                });
+            }catch(Exception|OutOfMemoryError error){
+                owner.runOnUiThread(()->{
+                    if(closed)return;
+                    loading=false;update();adjust.setText("重新读取");
+                    Toast.makeText(owner,"无法读取原片，本次修改未生效",Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+    private void publish(int i,Bitmap b,SelectionPreset preset,String message){
         owner.runOnUiThread(()->{
             if(closed||owner.isDestroyed()||owner.isFinishing()){if(b!=null)b.recycle();return;}
-            boolean reference=i<0;
+            boolean ref=i<0;
             LinearLayout row=new LinearLayout(owner);row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(8),dp(7),dp(8),dp(7));fill(row,reference?0xffdeece4:Color.WHITE);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(reference?110:126));lp.topMargin=dp(9);list.addView(row,lp);
-            ImageView image=new ImageView(owner);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            if(b!=null)image.setImageBitmap(b);
-            row.addView(image,new LinearLayout.LayoutParams(0,-1,1.35f));
+            row.setPadding(dp(7),dp(6),dp(7),dp(6));fill(row,ref?0xffdeece4:Color.WHITE);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);list.addView(row,lp);
+            Preview image=new Preview(b,preset);
+            row.addView(image,new LinearLayout.LayoutParams(0,dp(ref?88:119),1.35f));
             LinearLayout info=new LinearLayout(owner);info.setOrientation(1);info.setPadding(dp(9),0,0,0);
             row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
-            TextView label=text(input.name(i),14,INK);label.setMaxLines(2);label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            TextView label=text(input.name(i),14,INK);label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             info.addView(label);
-            info.addView(text(message,13,preset==null?0xff974815:GREEN));
-            if(!reference){
+            TextView status=text(ref||preset==null?message:summary(preset),13,preset==null?0xff974815:GREEN);info.addView(status);
+            if(!ref){
                 chosen[i]=preset;
-                if(preset!=null){
-                    CheckBox box=new CheckBox(owner);box.setText("套用");box.setTextSize(14);box.setTextColor(INK);box.setChecked(true);
-                    box.setOnCheckedChangeListener((v,checked)->{chosen[i]=checked?preset:null;update();});
-                    info.addView(box,new LinearLayout.LayoutParams(-1,dp(44)));
+                if(b!=null){
+                    CheckBox box=new CheckBox(owner);box.setText("套用");box.setTextSize(14);box.setTextColor(INK);
+                    box.setChecked(preset!=null);box.setEnabled(preset!=null);
+                    box.setOnCheckedChangeListener((v,checked)->{chosen[i]=checked?image.area:null;update();});
+                    info.addView(box,new LinearLayout.LayoutParams(-1,dp(40)));
+                    Button adjust=button(preset==null?"手动框选":"校正选区",false);adjust.setTextSize(14);
+                    info.addView(adjust,new LinearLayout.LayoutParams(-1,dp(40)));
+                    adjust.setOnClickListener(v->edit(i,image,box,adjust,status));
+                    image.setContentDescription("校正 "+input.name(i)+" 的选区");
+                    image.setOnClickListener(v->adjust.performClick());
                 }else info.addView(text("跳过",13,0xff846858));
                 note.setText("已核对 "+(i+1)+" / "+chosen.length+" 张");
             }

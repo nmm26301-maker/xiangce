@@ -4,6 +4,7 @@ import android.app.Instrumentation;
 import android.app.Activity;
 import android.content.Intent;
 import com.flipyear.upscale.PhotoAdvisor;
+import com.flipyear.upscale.RegionMatcher;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import android.os.Bundle;
@@ -432,7 +433,49 @@ public final class AiSmoke extends Instrumentation {
         require(com.flipyear.upscale.RegionMatcher.match(bands,bands,preset).status==
                 com.flipyear.upscale.RegionMatcher.Status.AMBIGUOUS,"repeated stripe ambiguity");
     }
+    private static final class ScaleCheck {
+ static final int w=128,h=96; static int[] tex=new int[w*h];
+ static int grey(int v){return 0xff000000|v*65793;}
+ static int[] make(int dx,int dy,float scale) {
+  int[] result=new int[w*h];for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+    double xx=(x+.5-w/2-dx)/scale+w/2-.5,yy=(y+.5-h/2-dy)/scale+h/2-.5;
+    int i=(int)Math.floor(xx),j=(int)Math.floor(yy);double u=xx-i,v=yy-j;
+    if(i<0||j<0||i+1>=w||j+1>=h)continue;
+    int k=i+j*w;
+    result[x+y*w]=grey((int)Math.round((1-v)*((1-u)*tex[k]+u*tex[k+1])+v*((1-u)*tex[k+w]+u*tex[k+w+1])));
+  }return result;
+ }
+ static RegionMatcher.Frame f(int[] a){return new RegionMatcher.Frame(w,h,a);}
+
+        static void verify(){
+            Random r=new Random(411);
+            for(int k=0;k<tex.length;k++)tex[k]=r.nextInt(240)+8;
+            for(int j=0;j<2;j++){
+                int[] b=tex.clone();
+                for(int i=w+1;i<tex.length-w-1;i++)tex[i]=(b[i]*4+b[i+w]+b[i-w]+b[i-1]+b[i+1])/8;
+            }
+            RegionMatcher.Frame ref=f(make(0,0,1));
+            SelectionPreset p=new SelectionPreset(new Selection(.25f,.25f,.75f,.75f,true,33));
+            for(float scale:new float[]{.90f,.95f,1f,1.05f,1.10f}){
+                RegionMatcher.Result result=RegionMatcher.matchWithScale(ref,f(make(5,-3,scale)),p);
+                require(result.preset!=null,"scale proposal "+scale+" "+result.status);
+                Selection q=result.preset.selections()[0];
+                require(Math.abs((q.right-q.left)*2-scale)<.001&&Math.abs((q.top+q.bottom-1)*h/2+3)<.01&&
+                    Math.abs((q.left+q.right-1)*w/2-5)<.01&&q.feather==33&&q.protect,"scale geometry");
+            }
+            android.util.Log.i("FlipYearAiSmoke","SCALE_PASS five scales, translation, protect and feather");
+        }
+    }
+    private void reviewEdit(Object review,int index,String action)throws Exception{
+        android.view.ViewGroup rows=(android.view.ViewGroup)member(review,"list");
+        runOnMainSync(()->((android.view.ViewGroup)rows.getChildAt(index+1)).getChildAt(0).performClick());
+        for(int i=0;i<180&&member(review,"editor")==null;i++){Thread.sleep(30);waitForIdleSync();}
+        Object editor=member(review,"editor");require(editor!=null,"manual editor");
+        android.view.View root=((android.app.Dialog)member(editor,"dialog")).getWindow().getDecorView();
+        runOnMainSync(()->{button(root,"添加框");button(root,action);});waitForIdleSync();
+    }
     private void burst()throws Exception{
+        ScaleCheck.verify();
         rejectRepeatedPattern();
         android.content.Context c=getTargetContext();String pkg=c.getPackageName();
         File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
@@ -456,7 +499,7 @@ public final class AiSmoke extends Instrumentation {
             });waitForIdleSync();
             java.util.List<?> items=(java.util.List<?>)member(page,"items");
             SelectionPreset first=(SelectionPreset)member(items.get(0),"preset");
-            for(int pass=0;pass<2;pass++){
+            for(int pass=0;pass<3;pass++){
                 runOnMainSync(()->{
                     rowButton(page,0,2).performClick();
                     ((android.app.AlertDialog)member(page,"copyDialog")).getButton(-3).performClick();
@@ -466,14 +509,30 @@ public final class AiSmoke extends Instrumentation {
                 SelectionPreset[] chosen=(SelectionPreset[])member(review,"chosen");
                 require((Boolean)member(review,"ready")&&chosen.length==2&&chosen[0]!=null&&chosen[1]==null,"match and skip "+java.util.Arrays.toString(chosen));
                 require(((SelectionPreset)member(items.get(1),"preset")).size()==0,"premature apply");
+                if(pass==2){
+                    reviewEdit(review,1,"应用选区");
+                    require(chosen[1]!=null&&chosen[1].size()==3,"manual override");
+                    reviewEdit(review,0,"应用选区");
+                    require(chosen[0].size()==3,"correction");
+                    runOnMainSync(()->((android.view.View)member(review,"apply")).performClick());waitForIdleSync();
+                    require(((SelectionPreset)member(items.get(2),"preset")).size()==3&&
+                        ((SelectionPreset)member(items.get(1),"preset")).size()==3,"manual commit");
+                    runOnMainSync(()->((android.view.View)member(page,"undoCopy")).performClick());
+                    require(((SelectionPreset)member(items.get(2),"preset")).size()==0&&
+                        ((SelectionPreset)member(items.get(1),"preset")).size()==0,"manual undo");
+                    android.util.Log.i("FlipYearAiSmoke","CORRECT_PASS reopen, include rejected image, edit, commit, undo");
+                    continue;
+                }
                 if(pass==0){
+                    reviewEdit(review,1,"取消");require(chosen[1]==null,"cancel manual");
+                    reviewEdit(review,0,"恢复全图");require(chosen[0].size()==0,"explicit full frame");
                     runOnMainSync(()->call(review,"dismiss"));waitForIdleSync();
                     require((Boolean)member(items.get(2),"selected")&&((SelectionPreset)member(items.get(1),"preset")).size()==0,"cancel");
                     continue;
                 }
                 Thread.sleep(450);
                 Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"match screen");
-                try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.10-match.png"))){
+                try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.11-review.png"))){
                     screen.compress(Bitmap.CompressFormat.PNG,100,out);
                 }finally{screen.recycle();}
                 android.view.ViewGroup rows=(android.view.ViewGroup)member(review,"list");

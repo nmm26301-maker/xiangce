@@ -107,14 +107,14 @@ jobs:
         run: |
           gradle --no-daemon :library:assembleRelease
           mkdir -p dist
-          cp library/build/outputs/aar/library-release.aar dist/FlipYear-Upscale-SDK-1.11.0.aar
-          python tools/verify-aar.py dist/FlipYear-Upscale-SDK-1.11.0.aar
+          cp library/build/outputs/aar/library-release.aar dist/FlipYear-Upscale-SDK-1.12.0.aar
+          python tools/verify-aar.py dist/FlipYear-Upscale-SDK-1.12.0.aar
           cp README.md dist/README.md
-          (cd dist && sha256sum FlipYear-Upscale-SDK-1.11.0.aar > SHA256SUMS)
+          (cd dist && sha256sum FlipYear-Upscale-SDK-1.12.0.aar > SHA256SUMS)
       - name: Upload independent AAR
         uses: actions/upload-artifact@v4
         with:
-          name: FlipYear-Upscale-SDK-1.11.0
+          name: FlipYear-Upscale-SDK-1.12.0
           path: upscale-sdk/dist/
           if-no-files-found: error
           retention-days: 30
@@ -129,7 +129,7 @@ jobs:
             exit 1
           fi
           bash build-android.sh
-          python3 upscale-sdk/tools/verify-apk.py "FlipYear-v$FLIPYEAR_VERSION.apk" upscale-sdk/dist/FlipYear-Upscale-SDK-1.11.0.aar
+          python3 upscale-sdk/tools/verify-apk.py "FlipYear-v$FLIPYEAR_VERSION.apk" upscale-sdk/dist/FlipYear-Upscale-SDK-1.12.0.aar
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "FlipYear-v$FLIPYEAR_VERSION.apk"
       - name: Upload verified development APK
         uses: actions/upload-artifact@v4
@@ -153,11 +153,11 @@ jobs:
           java-version: '17'
       - uses: actions/download-artifact@v4
         with:
-          name: FlipYear-Upscale-SDK-1.11.0
+          name: FlipYear-Upscale-SDK-1.12.0
           path: upscale-sdk/dist
       - uses: actions/download-artifact@v4
         with:
-          name: FlipYear-v2.16.10-debug-apk
+          name: FlipYear-v2.16.11-debug-apk
       - name: Prepare Android SDK and KVM
         run: |
           manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
@@ -177,8 +177,8 @@ jobs:
       - name: Save Android burst match screen
         uses: actions/upload-artifact@v4
         with:
-          name: FlipYear-v2.16.10-match
-          path: FlipYear-v2.16.10-match.png
+          name: FlipYear-v2.16.11-review
+          path: FlipYear-v2.16.11-review.png
           if-no-files-found: error
           retention-days: 7
 

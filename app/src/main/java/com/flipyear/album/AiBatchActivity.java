@@ -233,7 +233,7 @@ public final class AiBatchActivity extends Activity {
         }
         if(targets.isEmpty()){toast("请勾选其他需要套用的照片");return;}
         copyDialog=new AlertDialog.Builder(this).setTitle("套用选区 · "+targets.size()+" 张")
-            .setMessage("连拍匹配会根据局部纹理移动选框，确认预览后再套用。\n\n按比例套用会直接修改 "+changed.size()+" 张，其中 "+modified+" 张已有选区。")
+            .setMessage("连拍匹配会调整选框位置和大小，预览时可以手动校正。\n\n按比例套用会直接修改 "+changed.size()+" 张，其中 "+modified+" 张已有选区。")
             .setNegativeButton("取消",null)
             .setNeutralButton("连拍匹配",(d,w)->matchArea(from,targets))
             .setPositiveButton("按比例套用",(d,w)->{
@@ -248,8 +248,8 @@ public final class AiBatchActivity extends Activity {
         if(busy||destroyed||loadingArea||isFinishing()||review!=null)return;
         review=new MatchReview(this,worker,from.preset,targets.size(),new MatchReview.Input(){
             private Item at(int index){return index<0?from:targets.get(index);}
-            public android.graphics.Bitmap preview(int index)throws IOException{
-                return PhotoDecoder.decode(getContentResolver(),photoSource(at(index)),256);
+            public android.graphics.Bitmap preview(int index,int edge)throws IOException{
+                return PhotoDecoder.decode(getContentResolver(),photoSource(at(index)),edge);
             }
             public String name(int index){return at(index).name;}
             public void commit(SelectionPreset[] proposals){
