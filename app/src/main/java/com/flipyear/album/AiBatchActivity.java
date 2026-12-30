@@ -33,6 +33,7 @@ public final class AiBatchActivity extends Activity {
     private Spinner destination;
     private boolean exitAfterStop,restored;
     private BatchCheckpoint checkpoint;
+    private File resumeDir(){return new File(getCacheDir(),"ai-batch-resume");}
     private Button resume,forget,pause;
     private final Object pauseLock=new Object();
     private volatile boolean paused;
@@ -87,13 +88,19 @@ public final class AiBatchActivity extends Activity {
     private void build(){
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(18),dp(12),dp(18),dp(22));root.setBackgroundColor(0xfff7f5ef);
         LinearLayout head=new LinearLayout(this);Button back=button("返回");back.setOnClickListener(v->onBackPressed());head.addView(back);TextView title=text("批量 AI 高清化",23);title.setPadding(dp(10),dp(10),0,0);head.addView(title);root.addView(head);
-        root.addView(text("原像素分块处理，逐张保存新 PNG，不替换原片。每批最多 50 张。",13));
+        root.addView(text("每批最多 50 张，高清 PNG 单独保存。中断后按相同设置重试，自动复用完整的区块行。",13));
         LinearLayout saved=new LinearLayout(this);
         resume=button("恢复上次选择");resume.setOnClickListener(v->restoreQueue());
         forget=button("清除记录");forget.setOnClickListener(v->new AlertDialog.Builder(this)
-            .setMessage("清除这批未完成任务的记录？已保存的照片和原片都会保留。")
+            .setMessage("清除批量任务记录和批量续算缓存？已保存的照片和原片都会保留。")
             .setNegativeButton("返回",null).setPositiveButton("清除",(d,w)->{
-                if(checkpoint.clear()){restored=false;refresh();status.setText("已清除任务记录。");}
+                if(checkpoint.clear()){
+                    restored=false;refresh();status.setText("已清除任务记录，正在清理缓存。");
+                    worker.execute(()->{
+                        int n=Upscaler.clearResumeCache(resumeDir());
+                        runOnUiThread(()->{if(!destroyed&&!busy){refresh();status.setText("已清除任务记录和 "+n+" 份批量续算缓存。");}});
+                    });
+                }
                 else status.setText("无法清除任务记录。");
             }).show());
         saved.addView(resume,new LinearLayout.LayoutParams(0,dp(48),2));saved.addView(forget,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(saved);
@@ -124,7 +131,9 @@ public final class AiBatchActivity extends Activity {
     private void refresh(){
         JSONObject data=checkpoint.read();
         boolean visible=data!=null&&!busy;
-        resume.setVisibility(visible?View.VISIBLE:View.GONE);forget.setVisibility(visible?View.VISIBLE:View.GONE);
+        resume.setVisibility(visible?View.VISIBLE:View.GONE);String[] cache=busy?null:resumeDir().list();
+        forget.setVisibility(visible||(!busy&&cache!=null&&cache.length>0)?View.VISIBLE:View.GONE);
+        forget.setText(visible?"清除记录":"清除缓存");
         if(visible)resume.setText("恢复上次选择 · "+data.optJSONArray("rows").length()+" 张");
         list.removeAllViews();int index=0;
         for(Item i:items){CheckBox box=new CheckBox(this);box.setSingleLine(true);box.setText((++index)+"  "+(i.verify?"待核对 · ":"")+i.name);box.setChecked(i.selected);box.setEnabled(!busy);
@@ -182,7 +191,7 @@ public final class AiBatchActivity extends Activity {
         noise.setSelection(Math.max(0,Math.min(3,job.optInt("noise",1))));
         backend.setSelection(job.optInt("backend")==1?1:0);
         restored=true;restoredCount=recovered.size();refresh();
-        String hint=check?"有一张写入状态待核对，已取消勾选。请先检查手机相册。":"请确认参数后开始，未完成的照片将从头处理。";
+        String hint=check?"有一张写入状态待核对，已取消勾选。请先检查手机相册。":"请确认参数后开始，将检查可复用的区块。";
         status.setText("已恢复 "+recovered.size()+" 项。"+hint+" 手机文件如需授权，请重新选择。");
     }
     private void togglePause(){
@@ -238,7 +247,7 @@ public final class AiBatchActivity extends Activity {
                         awaitRunning();Uri source=item.uri;
                         if(source==null){if(AlbumArchive.photoId(item.id)&&item.bytes>0&&!item.hash.isEmpty())OriginalBytes.verify(CustomMedia.file(this,item.id),item.bytes,item.hash);source=OriginalMedia.photoUri(this,item.id);}
                         String token=UUID.randomUUID().toString();staged=AiUpscaleActivity.staged(this,token);
-                        Upscaler.StreamResult result=sdk.enhanceToPng(getContentResolver(),source,staged,options,(done,total,actual)->{
+                        Upscaler.StreamResult result=sdk.enhanceToPngResumable(getContentResolver(),source,staged,resumeDir(),options,(done,total,actual)->{
                             awaitRunning();
                             if(done==0||done==total||done%4==0)runOnUiThread(()->{if(!destroyed&&!paused&&!stopped){photo.setProgress((int)(100L*done/total));status.setText("第 "+ordinal+" / "+selected.size()+" 张 · "+actual+" · "+done+" / "+total+" 区块");}});
                         });
@@ -251,7 +260,7 @@ public final class AiBatchActivity extends Activity {
                         }else save(staged,filename,item.key);
                         success++;
                         runOnUiThread(()->item.selected=false);
-                        report(item.name+(album?" · 待导入 ":" · 已保存 ")+result.width+" × "+result.height+" · "+AiUpscaleActivity.modelName(result.model));
+                        report(item.name+(album?" · 待导入 ":" · 已保存 ")+result.width+" × "+result.height+" · "+AiUpscaleActivity.modelName(result.model)+(result.reusedTiles>0?" · 已复用 "+result.reusedTiles+" 个区块":""));
                     }catch(CancellationException cancelled){break;}
                     catch(Exception|OutOfMemoryError|LinkageError error){failed++;report(item.name+"：失败，"+shortMessage(error));}
                     finally{if(staged!=null)staged.delete();}

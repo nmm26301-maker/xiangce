@@ -134,13 +134,30 @@ public final class Upscaler implements AutoCloseable {
         public final int width,height,scale;
         public final Backend backend;
         public final Model model;
-        StreamResult(int w,int h,Options o,Backend b){width=w;height=h;scale=o.scale;model=o.model;backend=b;}
+        /** Tiles restored from complete, validated strips, excluding newly inferred tiles. */
+        public final int reusedTiles;
+        StreamResult(int w,int h,Options o,Backend b,int reused){reusedTiles=reused;width=w;height=h;scale=o.scale;model=o.model;backend=b;}
     }
     /** Region-decode the original, stream a new PNG to a new local file. No full-size bitmap.
      *  File must not exist; failed/cancelled export deletes the temporary output. Portrait uses enhance().
      */
     public StreamResult enhanceToPng(ContentResolver resolver, Uri source, File output, Options options, Progress progress)
             throws IOException, UpscaleException {
+        return renderPng(resolver,source,output,null,options,progress);
+    }
+
+    /** Replays validated full strips from a dedicated, private cache folder. Use a stable source. */
+    public StreamResult enhanceToPngResumable(ContentResolver resolver,Uri source,File output,File cacheDirectory,
+                                              Options options,Progress progress)throws IOException,UpscaleException{
+        return renderPng(resolver,source,output,Objects.requireNonNull(cacheDirectory),options,progress);
+    }
+    /** Worker thread only. Removes SDK journal files, never follows other directories. */
+    public static int clearResumeCache(File directory){
+        if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("Use a worker thread");
+        synchronized(NATIVE_LOCK){return StripJournal.clear(Objects.requireNonNull(directory));}
+    }
+    private StreamResult renderPng(ContentResolver resolver,Uri source,File output,File cacheDirectory,
+                                    Options options,Progress progress)throws IOException,UpscaleException{
         Objects.requireNonNull(resolver);Objects.requireNonNull(source);Objects.requireNonNull(output);Objects.requireNonNull(options);
         if(Looper.myLooper()==Looper.getMainLooper())throw new IllegalStateException("Use a worker thread");
         if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires a full bitmap");
@@ -151,17 +168,17 @@ public final class Upscaler implements AutoCloseable {
             checkCancellation();
             Backend b=options.backend==Backend.AUTO?(autoCpu?Backend.CPU:Backend.VULKAN):options.backend;
             try{
-                try{return stream(resolver,source,output,options,b,progress);}
+                try{return stream(resolver,source,output,cacheDirectory,options,b,progress);}
                 catch(UpscaleException e){releaseNative();if(options.backend!=Backend.AUTO||b!=Backend.VULKAN)throw e;
-                    autoCpu=true;checkCancellation();return stream(resolver,source,output,options,Backend.CPU,progress);}
+                    autoCpu=true;checkCancellation();return stream(resolver,source,output,cacheDirectory,options,Backend.CPU,progress);}
             }catch(OutOfMemoryError e){releaseNative();throw new UpscaleException("Not enough memory for region processing",e);}
             catch(LinkageError e){throw new UpscaleException("Native SDK unavailable",e);}
         }
     }
-    private StreamResult stream(ContentResolver resolver,Uri source,File output,Options options,Backend backend,Progress progress)
+    private StreamResult stream(ContentResolver resolver,Uri source,File output,File cacheDirectory,Options options,Backend backend,Progress progress)
             throws IOException,UpscaleException{
         long handle=acquire(options,backend);
-        try{return RegionPng.render(resolver,source,output,options,backend,handle,progress,this::checkCancellation);}
+        try{return RegionPng.render(resolver,source,output,cacheDirectory,options,backend,handle,progress,this::checkCancellation);}
         catch(UpscaleException|CancellationException failure){releaseNative();throw failure;}
     }
 

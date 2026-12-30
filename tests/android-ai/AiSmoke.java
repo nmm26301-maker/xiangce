@@ -103,6 +103,52 @@ public final class AiSmoke extends Instrumentation {
         }finally{noise.recycle();a.bitmap.recycle();src.delete();dst.delete();}
         android.util.Log.i("FlipYearAiSmoke","AUTO_PATCH_PASS graphic, noise, flat, magnification, native corner crop, parity");
     }
+    private void resumeTest(Upscaler sdk,Bitmap input)throws Exception{
+        ContentResolver cr=getTargetContext().getContentResolver();
+        File src=scratch(".png"),dest=scratch(".png"),ref=scratch(".png"),dir=scratch(".cache");
+        File sentinel=new File(dir,"keep.txt");
+        Uri uri=Uri.fromFile(src);
+        Upscaler.Options o=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,25);
+        Upscaler.Progress stop=(done,total,b)->{if(done==4)throw new CancellationException();};
+        try{
+            try(FileOutputStream f=new FileOutputStream(src)){require(input.compress(Bitmap.CompressFormat.PNG,100,f),"source");}
+            sdk.enhanceToPng(cr,uri,ref,o,null);
+            byte[] expected=java.nio.file.Files.readAllBytes(ref.toPath());
+            for(int pass=0;pass<4;pass++){
+                try{sdk.enhanceToPngResumable(cr,uri,dest,dir,o,stop);throw new AssertionError("no stop");}
+                catch(CancellationException ok){}
+                File[] parts=dir.listFiles();
+                require(!dest.exists()&&parts!=null&&parts.length==1&&parts[0].length()>32,"first strip not recorded");
+                if(pass==1)try(java.io.RandomAccessFile f=new java.io.RandomAccessFile(parts[0],"rw")){
+                    f.seek(54);int v=f.readUnsignedByte();f.seek(54);f.write(v^1);
+                }
+                if(pass==2)try(java.io.RandomAccessFile f=new java.io.RandomAccessFile(parts[0],"rw")){
+                    f.setLength(f.length()-3);
+                }
+                if(pass==3){
+                    Upscaler.Options other=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,50);
+                    require(sdk.enhanceToPngResumable(cr,uri,dest,dir,other,null).reusedTiles==0,"wrong parameters reused");
+                    require(dest.delete(),"remove alternate output");
+                    Bitmap changed=Bitmap.createBitmap(input.getWidth(),input.getHeight(),Bitmap.Config.ARGB_8888);
+                    changed.eraseColor(0xff123456);
+                    try(FileOutputStream f=new FileOutputStream(src)){changed.compress(Bitmap.CompressFormat.PNG,100,f);}
+                    finally{changed.recycle();}
+                    require(sdk.enhanceToPngResumable(cr,uri,dest,dir,o,null).reusedTiles==0,"same URI different contents");
+                    require(dest.delete()&&sentinel.createNewFile(),"sentinel");
+                    require(Upscaler.clearResumeCache(dir)==1&&sentinel.isFile(),"selective cache cleanup");
+                    break;
+                }
+                try(Upscaler fresh=new Upscaler(getTargetContext())){
+                    Upscaler.StreamResult result=fresh.enhanceToPngResumable(cr,uri,dest,dir,o,null);
+                    require(result.reusedTiles==(pass==0?3:0),"unexpected restored count "+result.reusedTiles);
+                    require(Arrays.equals(expected,java.nio.file.Files.readAllBytes(dest.toPath())),"resumed bytes differ");
+                    require(dir.listFiles().length==0,"cache remained after success");
+                    require(dest.delete(),"remove resumed output");
+                }
+            }
+            android.util.Log.i("FlipYearAiSmoke","RESUME_PASS restored 3/6 tiles, PNG bytes identical, CRC, torn write, changed options, changed source and cleanup");
+        }finally{src.delete();ref.delete();dest.delete();Upscaler.clearResumeCache(dir);sentinel.delete();dir.delete();}
+    }
     private void previewTest(Upscaler sdk)throws Exception{
         Bitmap input=Bitmap.createBitmap(131,91,Bitmap.Config.ARGB_8888);
         Random r=new Random(312);
@@ -225,6 +271,7 @@ public final class AiSmoke extends Instrumentation {
                 require(Arrays.equals(pixels(input),noisy),"source mutated");
             }finally{denoise.bitmap.recycle();}
             streaming(sdk,input);
+            resumeTest(sdk,input);
             automatic(sdk,input);
             previewTest(sdk);
             albumTest(input);

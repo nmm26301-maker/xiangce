@@ -44,7 +44,20 @@ public final class AiUpscaleActivity extends Activity {
     private Button start, stop, compare, saveAlbum, savePhone, detail;
     private DetailCompare detailDialog;
     private TrialDialog trialDialog;
-    private Button trial;
+    private Button trial,restoreSettings,clearCache;
+    private android.content.SharedPreferences last;
+    private File resumeDir(){return new File(getCacheDir(),"ai-single-resume");}
+    private void remember(){
+        last.edit().putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
+            .putInt("scale",scale.getSelectedItemPosition()).putInt("backend",backend.getSelectedItemPosition())
+            .putInt("noise",noise.getSelectedItemPosition()).apply();
+    }
+    private void loadSettings(){
+        if(!loaded||working||saving||!sourceId.equals(last.getString("source","")))return;
+        model.setSelection(last.getInt("model",0));scale.setSelection(last.getInt("scale",0));
+        backend.setSelection(last.getInt("backend",0));noise.setSelection(last.getInt("noise",1));sourceMode.setSelection(2);
+        updateEstimate();status.setText("参数已恢复。点开始高清化，自动检查可复用的区块。");
+    }
     private ImageView image;
     private ProgressBar progress;
     private Bitmap beforePreview, afterPreview;
@@ -61,6 +74,7 @@ public final class AiUpscaleActivity extends Activity {
         getWindow().setStatusBarColor(0xfff7f5ef);
         getWindow().setNavigationBarColor(0xfff7f5ef);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        last=getSharedPreferences("ai-stream-options",0);
         buildUi();
         try { source=OriginalMedia.photoUri(this,sourceId); }
         catch(Exception e){ status.setText(e.getMessage()); return; }
@@ -108,11 +122,24 @@ public final class AiUpscaleActivity extends Activity {
         noise=new Spinner(this);
         addField(noiseField,"降噪强度",noise,new String[]{"轻微 · 10","适中 · 25","较强 · 50","强 · 75"});
         noise.setSelection(1);noiseField.setVisibility(View.GONE);root.addView(noiseField);
-        addField(root,"处理输入",sourceMode,new String[]{"原始像素（优先）","省内存模式（长边最多 1600 像素）","原始像素分块导出（低内存）"});
+        addField(root,"处理输入",sourceMode,new String[]{"原始像素（优先）","省内存模式（长边最多 1600 像素）","原始像素分块导出（支持续算）"});
         addField(root,"推理方式",backend,new String[]{"自动 · GPU 优先，失败后 CPU","CPU（兼容模式）"});
         status=text("准备中",14);status.setPadding(0,dp(12),0,dp(8));root.addView(status);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setVisibility(View.GONE);
         root.addView(progress,new LinearLayout.LayoutParams(-1,dp(12)));
+        root.addView(text("原始像素分块导出支持中断续算。用相同设置重试，可复用已完成的整行区块。",13));
+        restoreSettings=button("恢复这张照片的上次参数");restoreSettings.setVisibility(View.GONE);
+        restoreSettings.setOnClickListener(v->loadSettings());root.addView(restoreSettings);
+        clearCache=button("清理单张续算缓存");clearCache.setVisibility(View.GONE);
+        clearCache.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
+            .setMessage("清除所有单张处理的续算缓存和上次参数？原片和已保存的副本会保留。")
+            .setNegativeButton("返回",null).setPositiveButton("清理",(d,w)->{
+                last.edit().clear().apply();updateControls();
+                worker.execute(()->{
+                    int count=Upscaler.clearResumeCache(resumeDir());
+                    runOnUiThread(()->{if(!destroyed&&!working){updateControls();status.setText("已清除上次参数和 "+count+" 份续算缓存。");}});
+                });
+            }).show());root.addView(clearCache);
         trial=button("先试一小块");trial.setEnabled(false);trial.setOnClickListener(v->trial());root.addView(trial);
         LinearLayout controls=new LinearLayout(this);
         start=button("开始高清化");start.setEnabled(false);start.setOnClickListener(v->process());
@@ -235,7 +262,7 @@ public final class AiUpscaleActivity extends Activity {
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取处理输入…");updateControls();
-        if(streaming){processStream(selected,use,factor,sigma);return;}
+        if(streaming){remember();processStream(selected,use,factor,sigma);return;}
         worker.execute(()->{
             Bitmap input=null,preview=null;Upscaler.Result enhanced=null;
             activeThread=Thread.currentThread();
@@ -273,7 +300,7 @@ public final class AiUpscaleActivity extends Activity {
                 file=staged(this,UUID.randomUUID().toString());
                 Upscaler.StreamResult r;
                 try(Upscaler sdk=new Upscaler(this)){
-                    r=sdk.enhanceToPng(getContentResolver(),source,file,new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma),(done,total,actual)->{
+                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
@@ -289,11 +316,12 @@ public final class AiUpscaleActivity extends Activity {
                 if(visual==null)throw new IOException("无法读取高清预览");
                 final File ready=file;final Bitmap pv=visual;file=null;visual=null;
                 runOnUiThread(()->{
-                    if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
+                    if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止。用相同参数重试可复用缓存中完整的区块行。");return;}
                     streamedFile=ready;streamedResult=r;afterPreview=pv;showingResult=true;refreshPreview();
-                    finishWork("原像素分块完成 · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
+                    last.edit().clear().apply();
+                    finishWork("原像素分块完成"+(r.reusedTiles>0?" · 已复用 "+r.reusedTiles+" 个区块":"")+" · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
                 });
-            }catch(CancellationException stopped){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
+            }catch(CancellationException stopped){runOnUiThread(()->{if(!destroyed)finishWork("已停止。用相同参数重试可复用缓存中完整的区块行。");});}
             catch(Exception|OutOfMemoryError|LinkageError e){runOnUiThread(()->{if(!destroyed)finishWork("分块处理未完成："+message(e));});}
             finally{activeThread=null;Thread.interrupted();if(file!=null)file.delete();if(visual!=null)visual.recycle();}
         });
@@ -307,6 +335,9 @@ public final class AiUpscaleActivity extends Activity {
     private static String message(Throwable e){String s=e.getMessage();return s==null?e.getClass().getSimpleName():s;}
     private void updateControls(){
         boolean idle=loaded&&!working&&!saving;
+        restoreSettings.setVisibility(idle&&sourceId!=null&&sourceId.equals(last.getString("source",""))?View.VISIBLE:View.GONE);
+        String[] partial=idle?resumeDir().list():null;
+        clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
         detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&hasResult());
     }

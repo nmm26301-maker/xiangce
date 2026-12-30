@@ -16,7 +16,7 @@ import java.util.zip.DeflaterOutputStream;
 /** Region decoding + bounded row strips + incremental RGBA PNG encoding. */
 final class RegionPng {
     private RegionPng(){}
-    static Upscaler.StreamResult render(ContentResolver resolver,Uri source,File output,Upscaler.Options o,Upscaler.Backend backend,
+    static Upscaler.StreamResult render(ContentResolver resolver,Uri source,File output,File cacheDirectory,Upscaler.Options o,Upscaler.Backend backend,
                                         long handle,Upscaler.Progress progress,Runnable check)throws IOException,UpscaleException{
         int orientation=1;
         try(InputStream in=resolver.openInputStream(source)){
@@ -37,28 +37,39 @@ final class RegionPng {
                 int ow=(int)owLong,oh=(int)ohLong;
                 int tile=(backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
                 final int stripHeight=Math.max(2,Math.min(tile,(8*1024*1024/(ow*o.scale*4))&~1));
-                int total=((w+tile-1)/tile)*((h+stripHeight-1)/stripHeight),done=0;
-                if(!output.createNewFile())throw new IOException("Destination exists");
-                owns=true;
-                try(FileOutputStream file=new FileOutputStream(output); BufferedOutputStream buffered=new BufferedOutputStream(file,65536);
-                    Png png=new Png(buffered,ow,oh)){
-                    if(progress!=null)progress.onProgress(0,total,backend);
-                    for(int y=0;y<h;y+=stripHeight){
-                        check.run();
-                        int ch=Math.min(stripHeight,h-y),rows=ch*o.scale;
-                        int[] strip=new int[ow*rows];
-                        for(int x=0;x<w;x+=tile){
+                int total=((w+tile-1)/tile)*((h+stripHeight-1)/stripHeight),done=0,reused=0;
+                try(StripJournal journal=StripJournal.open(cacheDirectory,resolver,source,o,backend,w,h,orientation,tile,stripHeight,check)){
+                    check.run();
+                    if(!output.createNewFile())throw new IOException("Destination exists");
+                    owns=true;
+                    try(FileOutputStream file=new FileOutputStream(output); BufferedOutputStream buffered=new BufferedOutputStream(file,65536);
+                        Png png=new Png(buffered,ow,oh)){
+                        if(progress!=null)progress.onProgress(0,total,backend);
+                        for(int y=0;y<h;y+=stripHeight){
                             check.run();
-                            int cw=Math.min(tile,w-x),rowWidth=cw*o.scale;
-                            int[] out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null);
-                            for(int row=0;row<rows;row++)System.arraycopy(out,row*rowWidth,strip,row*ow+x*o.scale,rowWidth);
-                            if(progress!=null)progress.onProgress(++done,total,backend);
+                            int ch=Math.min(stripHeight,h-y),rows=ch*o.scale;
+                            int[] strip=new int[ow*rows];
+                            if(journal!=null&&journal.read(y,strip)){
+                                int count=(w+tile-1)/tile;
+                                done+=count;reused+=count;
+                                if(progress!=null)progress.onProgress(done,total,backend);
+                            }else{
+                                for(int x=0;x<w;x+=tile){
+                                    check.run();
+                                    int cw=Math.min(tile,w-x),rowWidth=cw*o.scale;
+                                    int[] out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null);
+                                    for(int row=0;row<rows;row++)System.arraycopy(out,row*rowWidth,strip,row*ow+x*o.scale,rowWidth);
+                                    if(progress!=null)progress.onProgress(++done,total,backend);
+                                }
+                                if(journal!=null)journal.append(y,strip);
+                            }
+                            for(int row=0;row<rows;row++){check.run();png.row(strip,row*ow);}
                         }
-                        for(int row=0;row<rows;row++){check.run();png.row(strip,row*ow);}
+                        check.run();png.finish();buffered.flush();file.getFD().sync();
                     }
-                    check.run();png.finish();buffered.flush();file.getFD().sync();
+                    if(journal!=null)journal.complete();
+                    success=true;return new Upscaler.StreamResult(ow,oh,o,backend,reused);
                 }
-                success=true;return new Upscaler.StreamResult(ow,oh,o,backend);
             }finally{decoder.recycle();}
         }finally{if(owns&&!success)output.delete();}
     }
