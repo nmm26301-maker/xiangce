@@ -200,7 +200,7 @@ final class SelectionDialog {
             for(int i=0;i<draft.size();i++)if(i!=active)outline(c,i);
             outline(c,active);c.restore();
         }
-        private static float clamp(float x,float min,float max){return Math.max(min,Math.min(max,x));}
+        private float clamp(float x,float min,float max){return Math.max(min,Math.min(max,x));}
         public boolean onTouchEvent(MotionEvent e){
             if(bounds.isEmpty())return false;
             float x=clamp((e.getX()-bounds.left)/bounds.width(),0,1),y=clamp((e.getY()-bounds.top)/bounds.height(),0,1);
