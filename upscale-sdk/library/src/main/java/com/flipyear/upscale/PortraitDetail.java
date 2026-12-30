@@ -8,7 +8,7 @@ import java.util.concurrent.CancellationException;
 /** Conservative face-local detail filter, not a generative face restoration model. */
 final class PortraitDetail {
     private PortraitDetail() {}
-    static int enhance(Bitmap input, Bitmap output,int strength) {
+    static int enhance(Bitmap input, Bitmap output,int strength,Selection.Mask mask) {
         Bitmap reduced=null, rgb=null;
         int count=0;
         try {
