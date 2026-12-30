@@ -44,6 +44,8 @@ const fs=require('node:fs');const path=require('node:path');
  await p.locator('#yearPrev').click();await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===0&&!yearEngine.isAnimating());
  await p.locator('#yearMonths [data-month="5"]').click();
  await p.waitForFunction(()=>yearEngine.getCurrentPageIndex()===6&&yearEngine.isReady());
+ // The page index is updated before the curl renderer paints its next frame.
+ await p.locator('.calendar-leaf[data-month="5"]:visible').first().waitFor({state:'visible',timeout:3000});
  assert.equal(await p.locator('.calendar-leaf:visible .has-photo[data-action="day"]').count(),6);
  assert.equal(await p.evaluate(()=>{
   const strip=$('yearMonths');
