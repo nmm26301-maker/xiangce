@@ -424,7 +424,16 @@ public final class AiSmoke extends Instrumentation {
         p.setColor(0xff1b2d40);c.drawRect(72,106,111,111,p);
         return b;
     }
+    private void rejectRepeatedPattern(){
+        int[] pixels=new int[120*90];
+        for(int k=0;k<pixels.length;k++)pixels[k]=k%8<4?0xff335588:0xff99ee33;
+        com.flipyear.upscale.RegionMatcher.Frame bands=new com.flipyear.upscale.RegionMatcher.Frame(120,90,pixels);
+        SelectionPreset preset=new SelectionPreset(new Selection(.17f,.23f,.58f,.75f,false,20));
+        require(com.flipyear.upscale.RegionMatcher.match(bands,bands,preset).status==
+                com.flipyear.upscale.RegionMatcher.Status.AMBIGUOUS,"repeated stripe ambiguity");
+    }
     private void burst()throws Exception{
+        rejectRepeatedPattern();
         android.content.Context c=getTargetContext();String pkg=c.getPackageName();
         File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
         File[] originals=new File[3];JSONArray photos=new JSONArray();
@@ -455,7 +464,7 @@ public final class AiSmoke extends Instrumentation {
                 Object review=member(page,"review");require(review!=null,"review missing");
                 for(int i=0;i<160&&!(Boolean)member(review,"ready");i++){Thread.sleep(45);waitForIdleSync();}
                 SelectionPreset[] chosen=(SelectionPreset[])member(review,"chosen");
-                require((Boolean)member(review,"ready")&&chosen.length==2&&chosen[0]!=null&&chosen[1]==null,"match and skip");
+                require((Boolean)member(review,"ready")&&chosen.length==2&&chosen[0]!=null&&chosen[1]==null,"match and skip "+java.util.Arrays.toString(chosen));
                 require(((SelectionPreset)member(items.get(1),"preset")).size()==0,"premature apply");
                 if(pass==0){
                     runOnMainSync(()->call(review,"dismiss"));waitForIdleSync();

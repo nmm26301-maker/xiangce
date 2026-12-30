@@ -79,10 +79,14 @@ public final class RegionMatcher {
             }
         }
         if(peak<.82)return best.fail(Status.WEAK);
+        // Nearby samples on a smooth contour can still correlate strongly.
+        // For a nearly exact match require a clearly smaller residual, with a
+        // minimum gap to reject ties. Retain the wider gap for noisy images.
+        double margin=Math.min(.055,Math.max(.015,2*(1-Math.min(1,peak))));
         k=0;
         for(int y=y1;y<=y2;y++)for(int x=x1;x<=x2;x++){
             double score=scores[k++];
-            if((Math.abs(x-best.x)>2||Math.abs(y-best.y)>2)&&peak-score<.055)
+            if((Math.abs(x-best.x)>2||Math.abs(y-best.y)>2)&&peak-score<margin)
                 return best.fail(Status.AMBIGUOUS);
         }
         if(Math.abs(best.x)==rx||Math.abs(best.y)==ry)return best.fail(Status.EDGE);
