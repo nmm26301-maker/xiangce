@@ -37,12 +37,19 @@ final class DetailBlend {
         }
         return value;
     }
-    static void apply(int[] neural,int[] src,int w,int h,int left,int top,int cw,int ch,int scale,int strength,int[] baseline){
-        if(strength==100&&baseline==null)return;
-        for(int y=0,i=0;y<ch*scale;y++)for(int x=0;x<cw*scale;x++,i++){
+    static int[] render(long handle,int[] src,int w,int h,int left,int top,int cw,int ch,
+                        Upscaler.Options o,Selection.Mask mask,int ox,int oy,int[] baseline)throws UpscaleException{
+        int scale=o.scale,ow=cw*scale,oh=ch*scale;
+        boolean skip=mask!=null&&mask.skip(ox,oy,ow,oh);
+        int[] neural=skip?new int[ow*oh]:NativeBridge.infer(handle,src,w,h,left,top,cw,ch,scale,o.noiseSigma);
+        if(neural==null||neural.length!=ow*oh)throw new UpscaleException("Tile inference failed");
+        if(mask==null&&o.strength==100&&baseline==null)return neural;
+        for(int y=0,i=0;y<oh;y++)for(int x=0;x<ow;x++,i++){
             int raw=sample(src,w,h,left,top,x,y,scale);
             if(baseline!=null)baseline[i]=raw;
-            else neural[i]=mix(raw,neural[i],strength);
+            else if(skip)neural[i]=raw;
+            else neural[i]=mix(raw,neural[i],mask==null?o.strength:mask.amount(ox+x,oy+y,o.strength));
         }
+        return neural;
     }
 }

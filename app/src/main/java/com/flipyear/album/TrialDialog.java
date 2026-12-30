@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.view.*;
 import android.widget.*;
 import com.flipyear.upscale.Upscaler;
+import com.flipyear.upscale.Selection;
 import java.util.concurrent.Executor;
 
 /** Preview the real model at a point without creating a media entry. */
@@ -31,8 +32,9 @@ final class TrialDialog {
         LinearLayout root=new LinearLayout(a);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16),dp(12),dp(16),dp(12));root.setBackgroundColor(0xfff7f5ef);
         TextView heading=label("局部试算",22);heading.setTypeface(null,Typeface.BOLD);root.addView(heading);
-        root.addView(label("点选上图位置，拖动下图分界线对比。试算不会保存照片。",14));
-        overview=new Overview(a);overview.setScaleType(ImageView.ScaleType.FIT_CENTER);overview.setImageBitmap(small);
+        root.addView(label(options.selection==null?"点选上图位置，拖动下图分界线对比。试算不会保存照片。":
+            (options.selection.protect?"保护绿框内":"只增强绿框内")+"，点选照片移动白色试算框。",14));
+        overview=new Overview(a);overview.selection=settings.selection;overview.setScaleType(ImageView.ScaleType.FIT_CENTER);overview.setImageBitmap(small);
         root.addView(overview,new LinearLayout.LayoutParams(-1,0,1));
         overview.setOnTouchListener((v,e)->{
             if(e.getActionMasked()==MotionEvent.ACTION_UP){
@@ -53,10 +55,13 @@ final class TrialDialog {
         LinearLayout buttons=new LinearLayout(a);
         Button back=new Button(a);back.setText("调整参数");back.setOnClickListener(v->dismiss());
         buttons.addView(back,new LinearLayout.LayoutParams(0,dp(52),1));
-        apply=new Button(a);apply.setText("处理整张");apply.setEnabled(false);
+        apply=new Button(a);apply.setText(options.selection==null?"处理整张":"按选区处理");apply.setEnabled(false);
         apply.setOnClickListener(v->{dismiss();process.run();});buttons.addView(apply,new LinearLayout.LayoutParams(0,dp(52),1));
         root.addView(buttons);dialog.setContentView(root);dialog.setOnDismissListener(d->release());
-        dialog.show();load(.5f,.5f);
+        dialog.show();
+        Selection s=options.selection;
+        if(s==null)load(.5f,.5f);
+        else load(s.protect?s.left:(s.left+s.right)/2,(s.top+s.bottom)/2);
     }
     private int dp(float n){return Math.round(owner.getResources().getDisplayMetrics().density*n);}
     private TextView label(String s,int size){TextView v=new TextView(owner);v.setText(s);v.setTextSize(size);v.setTextColor(0xff24362e);v.setPadding(0,dp(4),0,dp(4));return v;}
@@ -88,6 +93,7 @@ final class TrialDialog {
     }
     private static final class Overview extends ImageView{
         private final Paint edge=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Selection selection;
         private final RectF crop=new RectF();
         Overview(Activity owner){super(owner);edge.setStyle(Paint.Style.STROKE);setContentDescription("点选要试算的照片区域");}
         RectF area(){RectF r=new RectF();if(getDrawable()!=null){r.set(getDrawable().getBounds());getImageMatrix().mapRect(r);}return r;}
@@ -101,6 +107,12 @@ final class TrialDialog {
             float x=r.left+crop.centerX()*r.width(),y=r.top+crop.centerY()*r.height();
             float w=Math.max(14,crop.width()*r.width()/2),h=Math.max(14,crop.height()*r.height()/2);
             c.save();c.clipRect(r);
+            if(selection!=null){
+                RectF mark=new RectF(r.left+r.width()*selection.left,r.top+r.height()*selection.top,
+                    r.left+r.width()*selection.right,r.top+r.height()*selection.bottom);
+                edge.setColor(0xaa13241e);edge.setStrokeWidth(9);c.drawRect(mark,edge);
+                edge.setColor(0xff60f5ad);edge.setStrokeWidth(5);c.drawRect(mark,edge);
+            }
             edge.setColor(0xbb102b24);edge.setStrokeWidth(7);c.drawRect(x-w,y-h,x+w,y+h,edge);
             edge.setColor(Color.WHITE);edge.setStrokeWidth(3);c.drawRect(x-w,y-h,x+w,y+h,edge);c.restore();
         }

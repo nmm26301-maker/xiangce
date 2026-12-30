@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import com.flipyear.upscale.Upscaler;
+import com.flipyear.upscale.Selection;
 import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -43,6 +44,20 @@ public final class AiUpscaleActivity extends Activity {
     private LinearLayout noiseField;
     private StrengthControl strength;
     private int resultStrength=100;
+    private Selection selection,resultSelection;
+    private SelectionDialog editor;
+    private Button editArea;
+    private boolean sameArea(){
+        Selection a=selection,b=resultSelection;
+        return a==b||(a!=null&&b!=null&&a.left==b.left&&a.top==b.top&&a.right==b.right&&a.bottom==b.bottom&&a.protect==b.protect&&a.feather==b.feather);
+    }
+    private void chooseArea(Selection area){
+        selection=area;
+        editArea.setText(area==null?"增强范围 · 全图（可框选）":(area.protect?"保护框内":"只增强框内")+" · 过渡 "+area.feather+"%（修改）");
+        updateControls();
+        status.setText(hasResult()&&!sameArea()?"选区已改变，请重新处理后再保存。":
+            area==null?"全图增强":"已设置选区。1 倍保留未增强区域的原始像素，放大时该区域仅插值。");
+    }
     private Button start, stop, compare, saveAlbum, savePhone, detail;
     private DetailCompare detailDialog;
     private TrialDialog trialDialog;
@@ -50,7 +65,10 @@ public final class AiUpscaleActivity extends Activity {
     private android.content.SharedPreferences last;
     private File resumeDir(){return new File(getCacheDir(),"ai-single-resume");}
     private void remember(){
-        last.edit().putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
+        android.content.SharedPreferences.Editor edit=last.edit().clear();
+        if(selection!=null)edit.putFloat("l",selection.left).putFloat("t",selection.top)
+            .putFloat("r",selection.right).putFloat("b",selection.bottom).putBoolean("protect",selection.protect).putInt("fade",selection.feather);
+        edit.putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
             .putInt("scale",scale.getSelectedItemPosition()).putInt("backend",backend.getSelectedItemPosition())
             .putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
     }
@@ -58,6 +76,8 @@ public final class AiUpscaleActivity extends Activity {
         if(!loaded||working||saving||!sourceId.equals(last.getString("source","")))return;
         model.setSelection(last.getInt("model",0));scale.setSelection(last.getInt("scale",0));
         backend.setSelection(last.getInt("backend",0));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
+        chooseArea(last.contains("l")?new Selection(last.getFloat("l",0),last.getFloat("t",0),
+            last.getFloat("r",1),last.getFloat("b",1),last.getBoolean("protect",false),last.getInt("fade",12)):null);
         updateEstimate();status.setText("参数已恢复。点开始高清化，自动检查可复用的区块。");
     }
     private ImageView image;
@@ -117,14 +137,18 @@ public final class AiUpscaleActivity extends Activity {
             detailDialog=new DetailCompare(this,worker,source,width,height,afterPreview,out,streamedFile,
                 out==null?streamedResult.width:out.getWidth(),out==null?streamedResult.height:out.getHeight());
         });root.addView(detail);
+        editArea=button("增强范围 · 全图（可框选）");editArea.setEnabled(false);
+        editArea.setOnClickListener(v->{
+            if(loaded&&!working&&!saving)editor=new SelectionDialog(this,beforePreview,selection,this::chooseArea);
+        });
+        root.addView(editArea);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
         addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征"});
         strength=new StrengthControl(this,100,value->{
             if(hasResult()&&!working&&!saving){
-                status.setText(value==resultStrength?"当前高清图强度 "+value+"%，可以另存。":
-                    "当前高清图强度 "+resultStrength+"%。请重新处理以应用 "+value+"% 的强度。");
-                saveAlbum.setEnabled(value==resultStrength&&!target.isEmpty());
-                savePhone.setEnabled(value==resultStrength);
+                boolean matches=value==resultStrength&&sameArea();
+                status.setText(matches?"当前高清图强度 "+value+"%，可以另存。":"选区或强度已变更，请重新处理后再保存。");
+                saveAlbum.setEnabled(matches&&!target.isEmpty());savePhone.setEnabled(matches);
             }
         });
         strength.allow(false);root.addView(strength);
@@ -260,7 +284,7 @@ public final class AiUpscaleActivity extends Activity {
         }
         int sigma=selectedModel()==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         Upscaler.Options options=new Upscaler.Options(selectedModel(),backend.getSelectedItemPosition()==1?
-            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value());
+            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value()).withSelection(selection);
         trialDialog=new TrialDialog(this,worker,source,beforePreview,options,strength::value,()->{
             if(!destroyed)process();
         });
@@ -273,9 +297,10 @@ public final class AiUpscaleActivity extends Activity {
         final int sigma=selected==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         final int amount=strength.value();resultStrength=amount;
+        final Selection area=selection;resultSelection=area;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取处理输入…");updateControls();
-        if(streaming){remember();processStream(selected,use,factor,sigma,amount);return;}
+        if(streaming){remember();processStream(selected,use,factor,sigma,amount,area);return;}
         worker.execute(()->{
             Bitmap input=null,preview=null;Upscaler.Result enhanced=null;
             activeThread=Thread.currentThread();
@@ -284,7 +309,7 @@ public final class AiUpscaleActivity extends Activity {
                 input=reduced?PhotoDecoder.decode(getContentResolver(),source,1600):decodeFull(factor);
                 if(cancel)throw new CancellationException();
                 try(Upscaler sdk=new Upscaler(this)){
-                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma).withStrength(amount),(done,total,actual)->{
+                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma).withStrength(amount).withSelection(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;
@@ -306,14 +331,14 @@ public final class AiUpscaleActivity extends Activity {
             finally{activeThread=null;Thread.interrupted();if(input!=null)input.recycle();if(preview!=null&&(enhanced==null||preview!=enhanced.bitmap))preview.recycle();if(enhanced!=null)enhanced.bitmap.recycle();}
         });
     }
-    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma,int amount){
+    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma,int amount,Selection area){
         worker.execute(()->{
             File file=null;Bitmap visual=null;activeThread=Thread.currentThread();
             try{
                 file=staged(this,UUID.randomUUID().toString());
                 Upscaler.StreamResult r;
                 try(Upscaler sdk=new Upscaler(this)){
-                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount),(done,total,actual)->{
+                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount).withSelection(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
@@ -351,7 +376,7 @@ public final class AiUpscaleActivity extends Activity {
         restoreSettings.setVisibility(idle&&sourceId!=null&&sourceId.equals(last.getString("source",""))?View.VISIBLE:View.GONE);
         String[] partial=idle?resumeDir().list():null;
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
-        strength.allow(idle);boolean current=resultStrength==strength.value();
+        editArea.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
         detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&current&&hasResult());
     }
@@ -470,6 +495,7 @@ public final class AiUpscaleActivity extends Activity {
         }else super.onBackPressed();
     }
     @Override protected void onDestroy(){
+        if(editor!=null)editor.dismiss();
         if(trialDialog!=null)trialDialog.dismiss();
         if(detailDialog!=null)detailDialog.dismiss();
         destroyed=true;cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();

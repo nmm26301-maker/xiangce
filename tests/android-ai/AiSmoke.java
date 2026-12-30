@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.util.UUID;
 import com.flipyear.upscale.Upscaler;
+import com.flipyear.upscale.Selection;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.CancellationException;
@@ -126,6 +127,8 @@ public final class AiSmoke extends Instrumentation {
                     f.setLength(f.length()-3);
                 }
                 if(pass==3){
+                    require(sdk.enhanceToPngResumable(cr,uri,dest,dir,o.withSelection(new Selection(.1f,.2f,.7f,.8f,true,12)),null).reusedTiles==0,"wrong rectangle reused");
+                    require(dest.delete(),"remove partial selection output");
                     require(sdk.enhanceToPngResumable(cr,uri,dest,dir,o.withStrength(60),null).reusedTiles==0,"wrong strength reused");
                     require(dest.delete(),"remove mixed output");
                     Upscaler.Options other=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,50);
@@ -150,6 +153,108 @@ public final class AiSmoke extends Instrumentation {
             }
             android.util.Log.i("FlipYearAiSmoke","RESUME_PASS restored 3/6 tiles, PNG bytes identical, CRC, torn write, changed options, changed source and cleanup");
         }finally{src.delete();ref.delete();dest.delete();Upscaler.clearResumeCache(dir);sentinel.delete();dir.delete();}
+    }
+    private void regionTest(Upscaler sdk,Bitmap input)throws Exception{
+        ContentResolver cr=getTargetContext().getContentResolver();
+        File src=scratch(".png"),dst=scratch(".png");Uri uri=Uri.fromFile(src);
+        Upscaler.Options o=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,25);
+        try{new Selection(Float.NaN,0,1,1,false,0);throw new AssertionError("NaN accepted");}catch(IllegalArgumentException ok){}
+        try{new Selection(.6f,0,.4f,1,true,0);throw new AssertionError("inverted box accepted");}catch(IllegalArgumentException ok){}
+        Upscaler.Result full=sdk.enhance(input,o,null);
+        try{
+            try(FileOutputStream f=new FileOutputStream(src)){input.compress(Bitmap.CompressFormat.PNG,100,f);}
+            int w=input.getWidth(),h=input.getHeight();int[] raw=pixels(input),ai=pixels(full.bitmap);
+            for(boolean protect:new boolean[]{false,true})for(int fade:new int[]{0,20}){
+                Selection sel=new Selection(0f,0f,.45f,.8f,protect,fade);
+                Upscaler.Options cfg=o.withSelection(sel).withStrength(100);
+                require(cfg.selection==sel&&cfg.withSelection(null).selection==null,"options selection");
+                Upscaler.Result result=sdk.enhance(input,cfg,null);
+                try{
+                    int[] out=pixels(result.bitmap);int altered=0,soft=0;
+                    for(int i=0;i<raw.length;i++){
+                        boolean in=(i%w+.5f)<w*.45f&&(i/w+.5f)<h*.8f;
+                        if(in==protect)require(out[i]==raw[i],"modified protected pixel");
+                        else if(fade==0)require(out[i]==ai[i],"hard mask mismatch");
+                        if(out[i]!=raw[i])altered++;
+                        if(out[i]!=raw[i]&&out[i]!=ai[i])soft++;
+                    }
+                    require(altered>0&&(fade==0||soft>0),"missing enhancement or feather");
+                    sdk.enhanceToPng(cr,uri,dst,cfg,null);
+                    Bitmap decoded=BitmapFactory.decodeFile(dst.getPath());
+                    try{require(Arrays.equals(out,pixels(decoded)),"region stream mismatch");}
+                    finally{decoded.recycle();dst.delete();}
+                    try(Upscaler.Preview patch=sdk.preview(cr,uri,0,0,cfg)){
+                        int[] first=new int[32*32];result.bitmap.getPixels(first,0,32,0,0,32,32);
+                        patch.setStrength(0);require(Arrays.equals(pixels(patch.after),pixels(patch.before)),"masked preview reset");
+                        patch.setStrength(100);require(Arrays.equals(first,pixels(patch.after)),"masked preview mismatch");
+                    }
+                }finally{result.bitmap.recycle();}
+            }
+            require(Arrays.equals(raw,pixels(input)),"changed original");
+        }finally{full.bitmap.recycle();src.delete();dst.delete();}
+        android.util.Log.i("FlipYearAiSmoke","REGION_PASS include/exclude, feather, original pixels, preview, bitmap and PNG parity");
+    }
+    private static Object member(Object target,String name){
+        try{java.lang.reflect.Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);}
+        catch(Exception e){throw new IllegalStateException(e);}
+    }
+    private static void call(Object target,String name){
+        try{java.lang.reflect.Method m=target.getClass().getDeclaredMethod(name);m.setAccessible(true);m.invoke(target);}
+        catch(Exception e){throw new IllegalStateException(e);}
+    }
+    private static boolean button(android.view.View v,String text){
+        if(v instanceof android.widget.Button&&text.contentEquals(((android.widget.Button)v).getText())){v.performClick();return true;}
+        if(v instanceof android.view.ViewGroup){
+            android.view.ViewGroup g=(android.view.ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++)if(button(g.getChildAt(i),text))return true;
+        }
+        return false;
+    }
+    private void selectionUi()throws Exception{
+        android.content.Context c=getTargetContext();String pkg=c.getPackageName(),id="local-photo-"+UUID.randomUUID();
+        File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
+        File source=new File(folder,id+".bin");
+        try(java.io.InputStream in=c.getResources().openRawResource(c.getApplicationInfo().icon);
+            FileOutputStream out=new FileOutputStream(source)){
+            byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);
+        }
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
+                .putExtra("source",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            for(int n=0;n<200&&!(Boolean)member(page,"loaded");n++){Thread.sleep(40);waitForIdleSync();}
+            require((Boolean)member(page,"loaded"),"failed to open original");
+            runOnMainSync(()->((android.view.View)member(page,"editArea")).performClick());
+            waitForIdleSync();Thread.sleep(300);
+            Object dialog=member(page,"editor");
+            android.view.View view=(android.view.View)member(dialog,"box");
+            android.graphics.RectF b=(android.graphics.RectF)member(view,"bounds");
+            require(b.width()>0&&b.height()>0,"empty selection editor");
+            runOnMainSync(()->{
+                long start=android.os.SystemClock.uptimeMillis();
+                int[] acts={0,2,1};
+                for(int i=0;i<3;i++){
+                    float f=i==0?.5f:.55f;
+                    android.view.MotionEvent e=android.view.MotionEvent.obtain(start,start+i*10,acts[i],b.left+f*b.width(),b.centerY(),0);
+                    view.dispatchTouchEvent(e);e.recycle();
+                }
+            });
+            waitForIdleSync();Thread.sleep(350);
+            Bitmap screen=getUiAutomation().takeScreenshot();
+            if(screen!=null)try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.7-selection.png"))){
+                screen.compress(Bitmap.CompressFormat.PNG,100,out);
+            }finally{screen.recycle();}
+            runOnMainSync(()->{
+                ((android.widget.RadioButton)member(dialog,"protect")).performClick();
+                ((android.widget.SeekBar)member(dialog,"feather")).setProgress(18);
+                button(((android.app.Dialog)member(dialog,"dialog")).getWindow().getDecorView(),"应用选区");
+            });
+            Selection area=(Selection)member(page,"selection");
+            require(area!=null&&area.protect&&area.feather==18&&Math.abs(area.left-.25f)<.003f,"drag/apply failed");
+            runOnMainSync(()->{call(page,"remember");call(page,"loadSettings");});
+            Selection restored=(Selection)member(page,"selection");
+            require(restored!=area&&restored.left==area.left&&restored.feather==18&&restored.protect,"selection restore");
+            android.util.Log.i("FlipYearAiSmoke","REGION_UI_PASS open, drag, protect, change feather, apply and restore");
+        }finally{runOnMainSync(page::finish);source.delete();c.getSharedPreferences("ai-stream-options",0).edit().clear().commit();}
     }
     private void strengthTest(Upscaler sdk,Bitmap input)throws Exception{
         ContentResolver cr=getTargetContext().getContentResolver();
@@ -326,9 +431,11 @@ public final class AiSmoke extends Instrumentation {
             streaming(sdk,input);
             resumeTest(sdk,input);
             automatic(sdk,input);
+            regionTest(sdk,input);
             strengthTest(sdk,input);
             previewTest(sdk);
             albumTest(input);
+            selectionUi();
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){

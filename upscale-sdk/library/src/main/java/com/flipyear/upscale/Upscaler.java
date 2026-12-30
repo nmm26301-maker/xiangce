@@ -33,13 +33,15 @@ public final class Upscaler implements AutoCloseable {
         public final Backend backend;
         public final int scale, tileSize, threads, noiseSigma, strength;
         public final long maxOutputPixels;
+        public final Selection selection;
         public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels) {
             this(model, backend, scale, tileSize, threads, maxOutputPixels, 25);
         }
         public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma) {
-            this(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,100);
+            this(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,100,null);
         }
-        private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength) {
+        private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,Selection selection) {
+            this.selection=selection;
             this.strength=DetailBlend.checked(strength);
             this.model = Objects.requireNonNull(model);
             this.backend = Objects.requireNonNull(backend);
@@ -54,8 +56,10 @@ public final class Upscaler implements AutoCloseable {
         }
         public static Options automatic(int scale) {return new Options(Model.AUTO_SELECT,Backend.AUTO,scale,96,4,32_000_000L);}
         /** Percentage of neural colour in the result. The default, 100, preserves the unblended output. */
-        public Options withStrength(int percent){return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,percent);}
-        Options resolve(Model chosen){return new Options(chosen,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength);}
+        public Options withStrength(int percent){return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,percent,selection);}
+        /** Null restores full-frame processing. */
+        public Options withSelection(Selection area){return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,area);}
+        Options resolve(Model chosen){return new Options(chosen,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,selection);}
         public static Options denoise(int sigma) { return new Options(Model.DENOISE, Backend.AUTO, 1, 80, 4, 32_000_000, sigma); }
         public static Options portrait2x() { return new Options(Model.PORTRAIT, Backend.AUTO, 2, 80, 4, 32_000_000); }
         public static Options photo2x() { return new Options(Model.PHOTO, Backend.AUTO, 2, 64, 4, 32_000_000); }
@@ -107,9 +111,11 @@ public final class Upscaler implements AutoCloseable {
         public final Backend backend;
         private int[] original,neural,work;
         private int percent=-1;
+        private final Selection.Mask mask;
         Preview(Bitmap a,Bitmap b,Backend backend,Options options,int x,int y,int width,int height,int[] original,int[] neural){
             before=a;after=b;this.backend=backend;model=options.model;scale=options.scale;
             left=x;top=y;sourceWidth=width;sourceHeight=height;
+            mask=Selection.mask(options.selection,width*scale,height*scale);
             this.original=original;this.neural=neural;work=new int[original.length];setStrength(options.strength);
         }
         /** Updates after in place from the same two sources, without loading weights or running inference. */
@@ -117,8 +123,14 @@ public final class Upscaler implements AutoCloseable {
             DetailBlend.checked(value);
             if(after.isRecycled()||neural==null)throw new IllegalStateException("Preview closed");
             if(value==percent)return;
-            int[] data=value==0?original:value==100?neural:work;
-            if(data==work)for(int i=0;i<work.length;i++)work[i]=DetailBlend.mix(original[i],neural[i],value);
+            int[] data=value==0?original:value==100&&mask==null?neural:work;
+            if(data==work){
+                int w=after.getWidth();
+                for(int i=0;i<work.length;i++){
+                    int amount=mask==null?value:mask.amount(left*scale+i%w,top*scale+i/w,value);
+                    work[i]=DetailBlend.mix(original[i],neural[i],amount);
+                }
+            }
             after.setPixels(data,0,after.getWidth(),0,0,after.getWidth(),after.getHeight());
             percent=value;
         }
@@ -258,6 +270,7 @@ public final class Upscaler implements AutoCloseable {
         final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
         final int tile = (backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize) & ~1;
         final int padding = padding(options.model);
+        final Selection.Mask mask=Selection.mask(options.selection,w*scale,h*scale);
         final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
         long handle = acquire(options, backend);
         Bitmap output = null;
@@ -275,17 +288,14 @@ public final class Upscaler implements AutoCloseable {
                     int pw = x1-x0, ph = y1-y0;
                     int[] sourcePixels = new int[pw*ph];
                     input.getPixels(sourcePixels, 0, pw, x0, y0, pw, ph);
-                    int[] enhanced = NativeBridge.infer(handle, sourcePixels, pw, ph,
-                        x-x0, y-y0, coreW, coreH, scale, options.noiseSigma);
-                    if (enhanced == null || enhanced.length != coreW*coreH*scale*scale)
-                        throw new UpscaleException("Neural inference failed on " + backend);
-                    DetailBlend.apply(enhanced,sourcePixels,pw,ph,x-x0,y-y0,coreW,coreH,scale,options.strength,null);
+                    int[] enhanced=DetailBlend.render(handle,sourcePixels,pw,ph,x-x0,y-y0,coreW,coreH,
+                        options,mask,x*scale,y*scale,null);
                     output.setPixels(enhanced, 0, coreW*scale, x*scale, y*scale, coreW*scale, coreH*scale);
                     notifyProgress(progress, ++done, total, backend);
                 }
             }
             checkCancellation();
-            int faces = options.model == Model.PORTRAIT && options.strength>0 ? PortraitDetail.enhance(input, output,options.strength) : 0;
+            int faces = options.model == Model.PORTRAIT && options.strength>0 ? PortraitDetail.enhance(input, output,options.strength,mask) : 0;
             checkCancellation();
             success = true;
             return new Result(output, backend, options, faces);

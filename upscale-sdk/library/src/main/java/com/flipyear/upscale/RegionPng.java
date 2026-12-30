@@ -85,10 +85,8 @@ final class RegionPng {
             part.getPixels(src,0,pw,0,0,pw,ph);
         }finally{part.recycle();}
         if(before!=null)before.setPixels(src,(y-y0)*pw+x-x0,pw,0,0,cw,ch);
-        int[] out=NativeBridge.infer(handle,src,pw,ph,x-x0,y-y0,cw,ch,o.scale,o.noiseSigma);
-        if(out==null||out.length!=cw*ch*o.scale*o.scale)throw new UpscaleException("Region inference failed");
-        DetailBlend.apply(out,src,pw,ph,x-x0,y-y0,cw,ch,o.scale,o.strength,baseline);
-        return out;
+        return DetailBlend.render(handle,src,pw,ph,x-x0,y-y0,cw,ch,o,
+            Selection.mask(o.selection,w*o.scale,h*o.scale),x*o.scale,y*o.scale,baseline);
     }
     static Upscaler.Preview preview(ContentResolver resolver,Uri source,float fx,float fy,Upscaler.Options o,
             Upscaler.Backend backend,long handle,Runnable check)throws IOException,UpscaleException{

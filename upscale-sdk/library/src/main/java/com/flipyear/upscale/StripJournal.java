@@ -42,6 +42,7 @@ final class StripJournal implements Closeable {
             String config="fy16|"+o.model.name()+"|"+o.scale+"|"+o.noiseSigma+"|"+backend.name()+"|"+o.threads+"|"+w+"|"+h+"|"+orientation+"|"+tile+"|"+strip+"|";
             // Keep existing 100% journals compatible. Every mixed result has its own cache key.
             if(o.strength!=100)config+="blend1="+o.strength+"|";
+            if(o.selection!=null)config+=o.selection.key()+"|";
             hash.update(config.getBytes(StandardCharsets.UTF_8));
             try(InputStream in=resolver.openInputStream(uri)){
                 if(in==null)return null;
