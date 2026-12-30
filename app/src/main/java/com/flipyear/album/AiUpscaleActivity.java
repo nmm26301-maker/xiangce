@@ -44,19 +44,20 @@ public final class AiUpscaleActivity extends Activity {
     private LinearLayout noiseField;
     private StrengthControl strength;
     private int resultStrength=100;
-    private Selection selection,resultSelection;
+    private Selection[] selection=new Selection[0],resultSelection=selection;
     private SelectionDialog editor;
     private Button editArea;
-    private boolean sameArea(){
-        Selection a=selection,b=resultSelection;
-        return a==b||(a!=null&&b!=null&&a.left==b.left&&a.top==b.top&&a.right==b.right&&a.bottom==b.bottom&&a.protect==b.protect&&a.feather==b.feather);
-    }
-    private void chooseArea(Selection area){
-        selection=area;
-        editArea.setText(area==null?"增强范围 · 全图（可框选）":(area.protect?"保护框内":"只增强框内")+" · 过渡 "+area.feather+"%（修改）");
+    private boolean sameArea(){return java.util.Arrays.equals(selection,resultSelection);}
+    private void chooseArea(Selection[] areas){
+        selection=areas;
+        int protectedCount=0;
+        for(Selection area:areas)if(area.protect)protectedCount++;
+        editArea.setText(areas.length==0?"增强范围 · 全图（可框选）":
+            "增强 "+(areas.length-protectedCount)+" 处 · 保护 "+protectedCount+" 处（修改）");
+        if(areas.length>0&&protectedCount==areas.length)editArea.setText("保护 "+protectedCount+" 处 · 其余增强（修改）");
         updateControls();
         status.setText(hasResult()&&!sameArea()?"选区已改变，请重新处理后再保存。":
-            area==null?"全图增强":"已设置选区。1 倍保留未增强区域的原始像素，放大时该区域仅插值。");
+            areas.length==0?"全图增强":"保护区优先。1 倍保留未增强区域的输入像素，放大时该区域仅插值。");
     }
     private Button start, stop, compare, saveAlbum, savePhone, detail;
     private DetailCompare detailDialog;
@@ -66,8 +67,12 @@ public final class AiUpscaleActivity extends Activity {
     private File resumeDir(){return new File(getCacheDir(),"ai-single-resume");}
     private void remember(){
         android.content.SharedPreferences.Editor edit=last.edit().clear();
-        if(selection!=null)edit.putFloat("l",selection.left).putFloat("t",selection.top)
-            .putFloat("r",selection.right).putFloat("b",selection.bottom).putBoolean("protect",selection.protect).putInt("fade",selection.feather);
+        edit.putInt("areas",selection.length);
+        for(int i=0;i<selection.length;i++){
+            String k="rect"+i+".";Selection a=selection[i];
+            edit.putFloat(k+"l",a.left).putFloat(k+"t",a.top).putFloat(k+"r",a.right)
+                .putFloat(k+"b",a.bottom).putBoolean(k+"protect",a.protect).putInt(k+"fade",a.feather);
+        }
         edit.putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
             .putInt("scale",scale.getSelectedItemPosition()).putInt("backend",backend.getSelectedItemPosition())
             .putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
@@ -76,8 +81,19 @@ public final class AiUpscaleActivity extends Activity {
         if(!loaded||working||saving||!sourceId.equals(last.getString("source","")))return;
         model.setSelection(last.getInt("model",0));scale.setSelection(last.getInt("scale",0));
         backend.setSelection(last.getInt("backend",0));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
-        chooseArea(last.contains("l")?new Selection(last.getFloat("l",0),last.getFloat("t",0),
-            last.getFloat("r",1),last.getFloat("b",1),last.getBoolean("protect",false),last.getInt("fade",12)):null);
+        try{
+            int n=last.getInt("areas",last.contains("l")?1:0);
+            if(n<0||n>Selection.LIMIT)throw new IllegalArgumentException();
+            Selection[] restored=new Selection[n];
+            for(int i=0;i<n;i++){
+                String k=last.contains("areas")?"rect"+i+".":"";
+                restored[i]=new Selection(last.getFloat(k+"l",Float.NaN),last.getFloat(k+"t",Float.NaN),
+                    last.getFloat(k+"r",Float.NaN),last.getFloat(k+"b",Float.NaN),last.getBoolean(k+"protect",false),last.getInt(k+"fade",12));
+            }
+            chooseArea(restored);
+        }catch(IllegalArgumentException|ClassCastException bad){
+            status.setText("选区记录不完整，请重新确认增强范围。");return;
+        }
         updateEstimate();status.setText("参数已恢复。点开始高清化，自动检查可复用的区块。");
     }
     private ImageView image;
@@ -284,7 +300,7 @@ public final class AiUpscaleActivity extends Activity {
         }
         int sigma=selectedModel()==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         Upscaler.Options options=new Upscaler.Options(selectedModel(),backend.getSelectedItemPosition()==1?
-            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value()).withSelection(selection);
+            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value()).withSelections(selection);
         trialDialog=new TrialDialog(this,worker,source,beforePreview,options,strength::value,()->{
             if(!destroyed)process();
         });
@@ -297,7 +313,7 @@ public final class AiUpscaleActivity extends Activity {
         final int sigma=selected==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         final int amount=strength.value();resultStrength=amount;
-        final Selection area=selection;resultSelection=area;
+        final Selection[] area=selection;resultSelection=area;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取处理输入…");updateControls();
         if(streaming){remember();processStream(selected,use,factor,sigma,amount,area);return;}
@@ -309,7 +325,7 @@ public final class AiUpscaleActivity extends Activity {
                 input=reduced?PhotoDecoder.decode(getContentResolver(),source,1600):decodeFull(factor);
                 if(cancel)throw new CancellationException();
                 try(Upscaler sdk=new Upscaler(this)){
-                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma).withStrength(amount).withSelection(area),(done,total,actual)->{
+                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;
@@ -331,14 +347,14 @@ public final class AiUpscaleActivity extends Activity {
             finally{activeThread=null;Thread.interrupted();if(input!=null)input.recycle();if(preview!=null&&(enhanced==null||preview!=enhanced.bitmap))preview.recycle();if(enhanced!=null)enhanced.bitmap.recycle();}
         });
     }
-    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma,int amount,Selection area){
+    private void processStream(Upscaler.Model selected,Upscaler.Backend backend,int factor,int sigma,int amount,Selection[] area){
         worker.execute(()->{
             File file=null;Bitmap visual=null;activeThread=Thread.currentThread();
             try{
                 file=staged(this,UUID.randomUUID().toString());
                 Upscaler.StreamResult r;
                 try(Upscaler sdk=new Upscaler(this)){
-                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount).withSelection(area),(done,total,actual)->{
+                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));

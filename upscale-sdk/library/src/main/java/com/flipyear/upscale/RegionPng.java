@@ -86,7 +86,7 @@ final class RegionPng {
         }finally{part.recycle();}
         if(before!=null)before.setPixels(src,(y-y0)*pw+x-x0,pw,0,0,cw,ch);
         return DetailBlend.render(handle,src,pw,ph,x-x0,y-y0,cw,ch,o,
-            Selection.mask(o.selection,w*o.scale,h*o.scale),x*o.scale,y*o.scale,baseline);
+            Selection.mask(o.selections,w*o.scale,h*o.scale),x*o.scale,y*o.scale,baseline);
     }
     static Upscaler.Preview preview(ContentResolver resolver,Uri source,float fx,float fy,Upscaler.Options o,
             Upscaler.Backend backend,long handle,Runnable check)throws IOException,UpscaleException{

@@ -33,15 +33,18 @@ public final class Upscaler implements AutoCloseable {
         public final Backend backend;
         public final int scale, tileSize, threads, noiseSigma, strength;
         public final long maxOutputPixels;
+        /** First selection, or null when processing the full image. */
         public final Selection selection;
+        public final java.util.List<Selection> selections;
         public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels) {
             this(model, backend, scale, tileSize, threads, maxOutputPixels, 25);
         }
         public Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma) {
-            this(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,100,null);
+            this(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,100,java.util.Collections.emptyList());
         }
-        private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,Selection selection) {
-            this.selection=selection;
+        private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,java.util.List<Selection> areas) {
+            this.selections=areas;
+            this.selection=areas.isEmpty()?null:areas.get(0);
             this.strength=DetailBlend.checked(strength);
             this.model = Objects.requireNonNull(model);
             this.backend = Objects.requireNonNull(backend);
@@ -56,10 +59,19 @@ public final class Upscaler implements AutoCloseable {
         }
         public static Options automatic(int scale) {return new Options(Model.AUTO_SELECT,Backend.AUTO,scale,96,4,32_000_000L);}
         /** Percentage of neural colour in the result. The default, 100, preserves the unblended output. */
-        public Options withStrength(int percent){return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,percent,selection);}
+        public Options withStrength(int percent){return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,percent,selections);}
         /** Null restores full-frame processing. */
-        public Options withSelection(Selection area){return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,area);}
-        Options resolve(Model chosen){return new Options(chosen,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,selection);}
+        public Options withSelection(Selection area){return area==null?withSelections():withSelections(area);}
+        /** Up to eight upright rectangles. Empty arguments restore the full image. */
+        public Options withSelections(Selection... areas){
+            Objects.requireNonNull(areas);
+            if(areas.length>Selection.LIMIT)throw new IllegalArgumentException("At most 8 rectangles");
+            java.util.ArrayList<Selection> copy=new java.util.ArrayList<>(areas.length);
+            for(Selection s:areas)copy.add(Objects.requireNonNull(s));
+            return new Options(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,
+                java.util.Collections.unmodifiableList(copy));
+        }
+        Options resolve(Model chosen){return new Options(chosen,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,selections);}
         public static Options denoise(int sigma) { return new Options(Model.DENOISE, Backend.AUTO, 1, 80, 4, 32_000_000, sigma); }
         public static Options portrait2x() { return new Options(Model.PORTRAIT, Backend.AUTO, 2, 80, 4, 32_000_000); }
         public static Options photo2x() { return new Options(Model.PHOTO, Backend.AUTO, 2, 64, 4, 32_000_000); }
@@ -115,7 +127,7 @@ public final class Upscaler implements AutoCloseable {
         Preview(Bitmap a,Bitmap b,Backend backend,Options options,int x,int y,int width,int height,int[] original,int[] neural){
             before=a;after=b;this.backend=backend;model=options.model;scale=options.scale;
             left=x;top=y;sourceWidth=width;sourceHeight=height;
-            mask=Selection.mask(options.selection,width*scale,height*scale);
+            mask=Selection.mask(options.selections,width*scale,height*scale);
             this.original=original;this.neural=neural;work=new int[original.length];setStrength(options.strength);
         }
         /** Updates after in place from the same two sources, without loading weights or running inference. */
@@ -270,7 +282,7 @@ public final class Upscaler implements AutoCloseable {
         final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
         final int tile = (backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize) & ~1;
         final int padding = padding(options.model);
-        final Selection.Mask mask=Selection.mask(options.selection,w*scale,h*scale);
+        final Selection.Mask mask=Selection.mask(options.selections,w*scale,h*scale);
         final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
         long handle = acquire(options, backend);
         Bitmap output = null;

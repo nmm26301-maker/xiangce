@@ -154,6 +154,54 @@ public final class AiSmoke extends Instrumentation {
             android.util.Log.i("FlipYearAiSmoke","RESUME_PASS restored 3/6 tiles, PNG bytes identical, CRC, torn write, changed options, changed source and cleanup");
         }finally{src.delete();ref.delete();dest.delete();Upscaler.clearResumeCache(dir);sentinel.delete();dir.delete();}
     }
+    private void multiRegionTest(Upscaler sdk,Bitmap input)throws Exception{
+        Selection a=new Selection(.03f,.05f,.66f,.81f,false,0);
+        Selection b=new Selection(.49f,.25f,.96f,.97f,false,0);
+        Selection guard=new Selection(.40f,.34f,.76f,.61f,true,0);
+        Selection[] draft={a,b,guard};
+        Upscaler.Options base=new Upscaler.Options(Upscaler.Model.DENOISE,Upscaler.Backend.CPU,1,32,2,100000,25);
+        Upscaler.Options mixed=base.withSelections(draft).withStrength(70);
+        draft[0]=guard;
+        require(mixed.selection==a&&mixed.selections.size()==3&&mixed.withSelections().selection==null,"immutable selection copy");
+        try{mixed.selections.clear();throw new AssertionError("mutable regions");}catch(UnsupportedOperationException ok){}
+        try{base.withSelections(a,b,a,b,a,b,a,b,a);throw new AssertionError("too many");}catch(IllegalArgumentException ok){}
+        ContentResolver cr=getTargetContext().getContentResolver();
+        File src=scratch(".png"),dst=scratch(".png"),dir=scratch(".cache");Uri uri=Uri.fromFile(src);
+        try{
+            try(FileOutputStream f=new FileOutputStream(src)){input.compress(Bitmap.CompressFormat.PNG,100,f);}
+            int w=input.getWidth(),h=input.getHeight();
+            int[] raw=pixels(input);
+            Upscaler.Result full=sdk.enhance(input,base.withStrength(70),null);
+            Upscaler.Result selected=sdk.enhance(input,mixed,null);
+            Upscaler.Result reverse=sdk.enhance(input,mixed.withSelections(guard,b,a),null);
+            try{
+                int[] enhanced=pixels(full.bitmap),out=pixels(selected.bitmap);
+                require(Arrays.equals(out,pixels(reverse.bitmap)),"order dependent");
+                for(int i=0;i<raw.length;i++){
+                    float x=(i%w+.5f)/w,y=(i/w+.5f)/h;
+                    boolean include=false,exclude=false;
+                    for(Selection q:mixed.selections)if(x>=q.left&&x<q.right&&y>=q.top&&y<q.bottom){
+                        if(q.protect)exclude=true;else include=true;
+                    }
+                    require(out[i]==(include&&!exclude?enhanced[i]:raw[i]),"union or priority mismatch");
+                }
+                try(Upscaler.Preview patch=sdk.preview(cr,uri,0f,0f,mixed)){
+                    int[] ref=new int[1024];selected.bitmap.getPixels(ref,0,32,0,0,32,32);
+                    patch.setStrength(0);patch.setStrength(70);
+                    require(Arrays.equals(ref,pixels(patch.after)),"multi-region preview");
+                }
+                try{sdk.enhanceToPngResumable(cr,uri,dst,dir,mixed,(n,t,k)->{if(n==4)throw new CancellationException();});
+                    throw new AssertionError("missing interruption");}catch(CancellationException ok){}
+                require(sdk.enhanceToPngResumable(cr,uri,dst,dir,mixed.withSelections(a,b),null).reusedTiles==0,"stale protection reused");
+                require(dst.delete(),"remove control output");
+                require(sdk.enhanceToPngResumable(cr,uri,dst,dir,mixed,null).reusedTiles==3,"multi-area resume");
+                Bitmap png=BitmapFactory.decodeFile(dst.getPath());
+                try{require(Arrays.equals(out,pixels(png)),"resumed multi-area pixels");}finally{png.recycle();}
+                require(Arrays.equals(raw,pixels(input)),"input modified");
+            }finally{full.bitmap.recycle();selected.bitmap.recycle();reverse.bitmap.recycle();}
+        }finally{src.delete();dst.delete();Upscaler.clearResumeCache(dir);dir.delete();}
+        android.util.Log.i("FlipYearAiSmoke","MULTI_REGION_PASS order, union, protected overlap, preview, cache isolation and resumed PNG");
+    }
     private void regionTest(Upscaler sdk,Bitmap input)throws Exception{
         ContentResolver cr=getTargetContext().getContentResolver();
         File src=scratch(".png"),dst=scratch(".png");Uri uri=Uri.fromFile(src);
@@ -238,22 +286,36 @@ public final class AiSmoke extends Instrumentation {
                     view.dispatchTouchEvent(e);e.recycle();
                 }
             });
+            android.view.View root=((android.app.Dialog)member(dialog,"dialog")).getWindow().getDecorView();
+            runOnMainSync(()->{
+                button(root,"添加框");
+                ((android.widget.RadioButton)member(dialog,"protect")).performClick();
+                ((android.widget.SeekBar)member(dialog,"feather")).setProgress(18);
+                button(root,"删除框");button(root,"撤销");
+                button(root,"添加框");
+            });
             waitForIdleSync();Thread.sleep(350);
             Bitmap screen=getUiAutomation().takeScreenshot();
-            if(screen!=null)try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.7-selection.png"))){
+            if(screen!=null)try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.8-selection.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             runOnMainSync(()->{
-                ((android.widget.RadioButton)member(dialog,"protect")).performClick();
-                ((android.widget.SeekBar)member(dialog,"feather")).setProgress(18);
-                button(((android.app.Dialog)member(dialog,"dialog")).getWindow().getDecorView(),"应用选区");
+                ((android.view.ViewGroup)member(dialog,"choices")).getChildAt(1).performClick();
+                button(root,"应用选区");
             });
-            Selection area=(Selection)member(page,"selection");
-            require(area!=null&&area.protect&&area.feather==18&&Math.abs(area.left-.25f)<.003f,"drag/apply failed");
+            Selection[] areas=(Selection[])member(page,"selection");
+            require(areas.length==3&&areas[1].protect&&areas[1].feather==18&&!areas[0].protect&&!areas[2].protect&&
+                    Math.abs(areas[0].left-.25f)<.003f,"multiple area editor");
             runOnMainSync(()->{call(page,"remember");call(page,"loadSettings");});
-            Selection restored=(Selection)member(page,"selection");
-            require(restored!=area&&restored.left==area.left&&restored.feather==18&&restored.protect,"selection restore");
-            android.util.Log.i("FlipYearAiSmoke","REGION_UI_PASS open, drag, protect, change feather, apply and restore");
+            Selection[] restored=(Selection[])member(page,"selection");
+            require(restored!=areas&&Arrays.equals(restored,areas),"multi area settings restore");
+            c.getSharedPreferences("ai-stream-options",0).edit().clear().putString("source",id)
+                .putFloat("l",.1f).putFloat("t",.2f).putFloat("r",.8f).putFloat("b",.9f)
+                .putBoolean("protect",true).putInt("fade",19).commit();
+            runOnMainSync(()->call(page,"loadSettings"));
+            Selection[] legacy=(Selection[])member(page,"selection");
+            require(legacy.length==1&&legacy[0].protect&&legacy[0].feather==19,"legacy settings");
+            android.util.Log.i("FlipYearAiSmoke","REGION_UI_PASS drag, add, protect, delete, undo, select, apply, restore and legacy settings");
         }finally{runOnMainSync(page::finish);source.delete();c.getSharedPreferences("ai-stream-options",0).edit().clear().commit();}
     }
     private void strengthTest(Upscaler sdk,Bitmap input)throws Exception{
@@ -432,6 +494,7 @@ public final class AiSmoke extends Instrumentation {
             resumeTest(sdk,input);
             automatic(sdk,input);
             regionTest(sdk,input);
+            multiRegionTest(sdk,input);
             strengthTest(sdk,input);
             previewTest(sdk);
             albumTest(input);

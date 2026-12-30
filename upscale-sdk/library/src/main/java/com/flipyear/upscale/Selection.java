@@ -2,6 +2,7 @@ package com.flipyear.upscale;
 
 /** A single rectangle on the upright image. Coordinates are fractions of width and height. */
 public final class Selection {
+    public static final int LIMIT=8;
     public final float left,top,right,bottom;
     public final boolean protect;
     public final int feather;
@@ -14,12 +15,52 @@ public final class Selection {
         this.protect=protect;this.feather=feather;
     }
     String key(){return "rect1:"+left+","+top+","+right+","+bottom+","+protect+","+feather;}
-    static Mask mask(Selection s,int w,int h){return s==null?null:new Mask(s,w,h);}
+    @Override public boolean equals(Object other){
+        if(!(other instanceof Selection))return false;
+        Selection a=(Selection)other;
+        return Float.compare(left,a.left)==0&&Float.compare(right,a.right)==0&&Float.compare(top,a.top)==0
+            &&Float.compare(bottom,a.bottom)==0&&protect==a.protect&&feather==a.feather;
+    }
+    @Override public int hashCode(){return java.util.Objects.hash(left,top,right,bottom,protect,feather);}
+    static Mask mask(java.util.List<Selection> items,int w,int h){
+        return items.isEmpty()?null:new Mask(items,w,h);
+    }
     static final class Mask {
+        private final Box[] boxes;
+        private final boolean hasInclude;
+        Mask(java.util.List<Selection> items,int w,int h){
+            boxes=new Box[items.size()];boolean include=false;
+            for(int i=0;i<boxes.length;i++){
+                boxes[i]=new Box(items.get(i),w,h);include|=!boxes[i].protect;
+            }
+            hasInclude=include;
+        }
+        boolean skip(int x,int y,int w,int h){
+            boolean hit=!hasInclude;
+            for(Box box:boxes){
+                if(box.protect){if(box.skip(x,y,w,h))return true;}
+                else if(!hit&&!box.skip(x,y,w,h))hit=true;
+            }
+            return !hit;
+        }
+        // Strongest inclusion wins, then the most restrictive protection caps it.
+        int amount(int x,int y,int strength){
+            if(boxes.length==1)return boxes[0].amount(x,y,strength);
+            int include=hasInclude?0:strength,cap=strength;
+            for(Box box:boxes){
+                if(box.protect){
+                    cap=Math.min(cap,box.amount(x,y,strength));
+                    if(cap==0)return 0;
+                }else if(include<strength)include=Math.max(include,box.amount(x,y,strength));
+            }
+            return Math.min(cap,include);
+        }
+    }
+    private static final class Box {
         final float l,t,r,b,fade;
         final int width,height;
         final boolean protect;
-        Mask(Selection s,int w,int h){
+        Box(Selection s,int w,int h){
             width=w;height=h;l=s.left*w;r=s.right*w;t=s.top*h;b=s.bottom*h;
             protect=s.protect;fade=Math.min(r-l,b-t)*s.feather/100f;
         }
