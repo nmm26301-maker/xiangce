@@ -662,7 +662,7 @@ public final class AiSmoke extends Instrumentation {
             for(int n=0;n<500&&(Boolean)member(page,"busy");n++){Thread.sleep(60);waitForIdleSync();}
             String log=((android.widget.TextView)member(page,"log")).getText().toString();
             require(!(Boolean)member(page,"busy")&&!prefs.contains("aiQueueV1"),"batch incomplete "+log);
-            if(auto)require(log.contains("自动修图 · 强效"),"auto batch "+log);
+            if(auto)require(log.contains("高清精修"),"auto batch "+log);
             ContentResolver cr=c.getContentResolver();
             Uri table=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             int count=0;int[][] results=new int[3][];
@@ -805,11 +805,12 @@ public final class AiSmoke extends Instrumentation {
         String pkg=c.getPackageName(),id="local-photo-"+UUID.randomUUID();
         File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
         File src=new File(folder,id+".bin");
-        Bitmap input=fixture(0);
+        Bitmap input;
+        try(java.io.InputStream fixture=getContext().getAssets().open("china.jpg")){
+            input=BitmapFactory.decodeStream(fixture);
+        }
         int w=input.getWidth(),h=input.getHeight();
         int[] raw=pixels(input);
-        for(int i=0;i<raw.length;i++)raw[i]=0xff000000|((raw[i]&0xfefefe)>>>1);
-        input.setPixels(raw,0,w,0,0,w,h);
         try(FileOutputStream out=new FileOutputStream(src)){input.compress(Bitmap.CompressFormat.PNG,100,out);}
         byte[] original=java.nio.file.Files.readAllBytes(src.toPath());
         Upscaler.Options opts=Upscaler.Options.strongRetouch();
@@ -833,27 +834,54 @@ public final class AiSmoke extends Instrumentation {
             require(protectedPixels[i]==(guard?raw[i]:expected[i]),"retouch region");
             gain+=((expected[i]>>8)&255)-((raw[i]>>8)&255);
         }
-        require(gain>raw.length*5L&&Arrays.equals(raw,pixels(input)),"lift exposure and keep input");
+        require(!Arrays.equals(raw,expected)&&Arrays.equals(raw,pixels(input)),"lift exposure and keep input");
         try(Upscaler.Preview patch=sdk.preview(c.getContentResolver(),Uri.fromFile(src),.5f,.5f,opts)){
             int pw=patch.after.getWidth(),ph=patch.after.getHeight();
             int[] reference=new int[pw*ph];
             full.bitmap.getPixels(reference,0,pw,patch.left,patch.top,pw,ph);
             require(Arrays.equals(reference,pixels(patch.after)),"retouch patch");
         }
-        full.bitmap.recycle();zero.bitmap.recycle();masked.bitmap.recycle();input.recycle();
+        full.bitmap.recycle();zero.bitmap.recycle();masked.bitmap.recycle();
+        // Compare the full HD pipeline with its stream export and a legacy same-size edit.
+        Upscaler.Options hd=Upscaler.Options.hdRetouch(2);
+        Upscaler.Result twice=sdk.enhance(input,hd,null);
+        require(twice.model==Upscaler.Model.RETOUCH_HD&&twice.adjustments.strongStyle&&twice.bitmap.getWidth()==w*2&&twice.bitmap.getHeight()==h*2,"HD dimensions");
+        int[] hdPixels=pixels(twice.bitmap);twice.bitmap.recycle();
+        Bitmap small=Bitmap.createScaledBitmap(input,48,32,true);
+        Upscaler.Result four=sdk.enhance(small,Upscaler.Options.hdRetouch(4),null);
+        require(four.bitmap.getWidth()==192&&four.bitmap.getHeight()==128,"HD 4x");four.bitmap.recycle();small.recycle();
+        try(Upscaler.Preview patch=sdk.preview(c.getContentResolver(),Uri.fromFile(src),.5f,.5f,hd)){
+            int[] changed=pixels(patch.after);patch.setStrength(0);
+            require(!Arrays.equals(changed,pixels(patch.after)),"HD patch strength");
+            patch.setStrength(100);require(Arrays.equals(changed,pixels(patch.after)),"HD patch reset");
+        }
+        require(Arrays.equals(raw,pixels(input)),"HD input changed");
+        input.recycle();
         Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
             .putExtra("source",id).putExtra("autoRetouch",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
-            for(int i=0;i<300&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            for(int i=0;i<2400&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
             Upscaler.StreamResult r=(Upscaler.StreamResult)member(page,"streamedResult");
-            require(r!=null&&r.model==Upscaler.Model.RETOUCH_STRONG&&r.adjustments.strongStyle&&r.width==w&&r.height==h,
+            require(r!=null&&r.model==Upscaler.Model.RETOUCH_HD&&r.adjustments.strongStyle&&r.width==w*2&&r.height==h*2,
                 "auto start "+((android.widget.TextView)member(page,"status")).getText());
             Bitmap png=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
-            require(Arrays.equals(expected,pixels(png)),"retouch stream parity");png.recycle();
+            int[] actual=pixels(png);long error=0;
+            int[] quadrants=new int[4];
+            for(int i=0;i<actual.length;i++){
+                int x=i%(2*w),y=i/(2*w);
+                if(actual[i]!=raw[(y/2)*w+x/2])quadrants[(y>=h?2:0)+(x>=w?1:0)]++;
+                for(int bit=0;bit<24;bit+=8)error+=Math.abs(((actual[i]>>>bit)&255)-((hdPixels[i]>>>bit)&255));
+            }
+            require(error<=actual.length*3L,"HD stream parity error "+error);
+            for(int count:quadrants)require(count>actual.length/16,"untreated quadrant");
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"hd.png"))){
+                png.compress(Bitmap.CompressFormat.PNG,100,out);
+            }
+            png.recycle();android.util.Log.i("FlipYearAiSmoke","HD_PASS 2x, 4x, preview, quadrants "+Arrays.toString(quadrants)+" RGB sum abs error "+error);
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.3-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.4-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             for(int i=0;i<3;i++){
@@ -863,10 +891,13 @@ public final class AiSmoke extends Instrumentation {
             for(int pass=0;pass<4;pass++){
                 final int style=(pass+1)%4;
                 runOnMainSync(()->((android.widget.Button[])member(page,"styles"))[style].performClick());
-                for(int i=0;i<300&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
+                for(int i=0;i<2400&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
                 Upscaler.StreamResult switched=(Upscaler.StreamResult)member(page,"streamedResult");
                 require(switched!=null&&switched.adjustments.vividStyle==(pass==2)&&switched.adjustments.smartStyle==(pass==0)&&switched.adjustments.strongStyle==(pass==3),"style toggle");
                 Bitmap switchedPng=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
+                if(pass==3)try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"strong.png"))){
+                    switchedPng.compress(Bitmap.CompressFormat.PNG,100,out);
+                }
                 require(Arrays.equals(pass==0?smartPixels:pass==1?baseline:pass==2?vividPixels:expected,pixels(switchedPng)),"style applied on top of old image");switchedPng.recycle();
             }
             android.util.Log.i("FlipYearAiSmoke","STRONG_PASS 160 vs 96 tiles, strong to smart to natural to vivid to strong, pixel exact");

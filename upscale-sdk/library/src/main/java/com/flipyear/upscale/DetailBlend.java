@@ -37,11 +37,38 @@ final class DetailBlend {
         }
         return value;
     }
+    // Preserve measured tone and colour while transferring the neural luminance residual.
+    private static int fuse(int toned,int predicted,int noise,int scale){
+        if((toned>>>24)==0)return toned;
+        int r=toned>>>16&255,g=toned>>>8&255,b=toned&255;
+        int dr=(predicted>>>16&255)-r,dg=(predicted>>>8&255)-g,db=(predicted&255)-b;
+        float l=(54*dr+183*dg+19*db)/256f;
+        float warm=Math.min(1,Math.max(0,(r-b-8)/40f))*Math.min(1,Math.max(0,(r-g+3)/22f))*Math.min(1,Math.max(0,(g-b+8)/24f));
+        float trust=(scale==1?.76f:.95f)-.19f*warm;
+        float limit=60-21*warm;
+        float detail=l*trust/(1+Math.abs(l)/limit);
+        float chroma=.33f+.002f*noise;
+        int out=(toned&0xff000000)|(clamp(r+detail+(dr-l)*chroma)<<16)|(clamp(g+detail+(dg-l)*chroma)<<8)|clamp(b+detail+(db-l)*chroma);
+        return out;
+    }
+    private static int clamp(float v){return Math.max(0,Math.min(255,Math.round(v)));}
     static int[] render(long handle,int[] src,int w,int h,int left,int top,int cw,int ch,
                         Upscaler.Options o,Selection.Mask mask,int ox,int oy,int[] baseline)throws UpscaleException{
         int scale=o.scale,ow=cw*scale,oh=ch*scale;
         boolean skip=mask!=null&&mask.skip(ox,oy,ow,oh);
-        int[] neural=skip?new int[ow*oh]:o.plan!=null?o.plan.render(src,w,h,left,top,cw,ch):NativeBridge.infer(handle,src,w,h,left,top,cw,ch,scale,o.noiseSigma);
+        int[] neural;
+        if(skip)neural=new int[ow*oh];
+        else if(o.model==Upscaler.Model.RETOUCH_HD){
+            // Leave the original halo untouched for masks, live strength, and 0% output.
+            int[] toned=o.plan.render(src,w,h,0,0,w,h);
+            for(int i=0;i<toned.length;i++)toned[i]=ExtraStrength.apply(src[i],toned[i],119,o.plan);
+            neural=NativeBridge.infer(handle,toned,w,h,left,top,cw,ch,scale,o.noiseSigma);
+            if(neural==null||neural.length!=ow*oh)throw new UpscaleException("HD inference failed");
+            for(int y=0,i=0;y<oh;y++)for(int x=0;x<ow;x++,i++){
+                int tone=sample(toned,w,h,left,top,x,y,scale);
+                neural[i]=fuse(tone,neural[i],o.plan.denoise,scale);
+            }
+        }else neural=o.plan!=null?o.plan.render(src,w,h,left,top,cw,ch):NativeBridge.infer(handle,src,w,h,left,top,cw,ch,scale,o.noiseSigma);
         if(neural==null||neural.length!=ow*oh)throw new UpscaleException("Tile inference failed");
         if(mask==null&&o.strength==100&&baseline==null)return neural;
         for(int y=0,i=0;y<oh;y++)for(int x=0;x<ow;x++,i++){
