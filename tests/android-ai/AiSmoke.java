@@ -707,7 +707,13 @@ public final class AiSmoke extends Instrumentation {
             byte[] original=java.nio.file.Files.readAllBytes(old.toPath());
             ClassLoader cl=owner.getClassLoader();
             Class<?> cls=cl.loadClass(pkg+".CustomMedia"),cb=cl.loadClass(pkg+".MediaLibrary$Callback");
-            Object sink=java.lang.reflect.Proxy.newProxyInstance(cl,new Class[]{cb},(p,m,args)->null);
+            // SharedPreferences can expose the in-memory token before commit returns.
+            // Wait for the same result event that the album UI consumes.
+            java.util.concurrent.BlockingQueue<String> notifications=new java.util.concurrent.LinkedBlockingQueue<>();
+            Object sink=java.lang.reflect.Proxy.newProxyInstance(cl,new Class[]{cb},(p,m,args)->{
+                if("script".equals(m.getName())&&args!=null&&args.length>0)notifications.offer(String.valueOf(args[0]));
+                return null;
+            });
             java.lang.reflect.Constructor<?> ctor=cls.getDeclaredConstructor(Activity.class,cb);ctor.setAccessible(true);
             Object media=ctor.newInstance(owner,sink);
             java.lang.reflect.Method batch=cls.getDeclaredMethod("importEnhancedBatch",String.class,String.class);batch.setAccessible(true);
@@ -730,9 +736,10 @@ public final class AiSmoke extends Instrumentation {
                 }
                 startQueue.invoke(checkpoint,new JSONObject().put("rows",rows).put("book","test").put("strength",63));
                 batch.invoke(media,"test",list.toString());
-                String token="";
-                for(int i=0;i<200;i++){token=owner.getSharedPreferences("album-media",0).getString("pending","");if(!token.isEmpty())break;Thread.sleep(30);}
-                require(!token.isEmpty(),"pending album transaction");
+                String event=notifications.poll(6,java.util.concurrent.TimeUnit.SECONDS);
+                require(event!=null&&event.contains("window.onAlbumMediaResult"),"missing ready callback "+event);
+                String token=prefs.getString("pending","");
+                require(!token.isEmpty()&&token.equals(member(media,"pendingToken")),"pending album transaction");
                 File manifest=new File(owner.getFilesDir(),"album-result-"+token+".json");
                 JSONObject doc=new JSONObject(new String(java.nio.file.Files.readAllBytes(manifest.toPath()),"UTF-8"));
                 JSONArray pages=doc.getJSONArray("pages");
@@ -740,7 +747,7 @@ public final class AiSmoke extends Instrumentation {
                 require(!pages.getJSONObject(0).getString("originalId").equals(pages.getJSONObject(1).getString("originalId")),"independent photo ids");
                 ack.invoke(media,token,keep);
                 for(int i=0;i<200&&(Boolean)busy.invoke(media);i++)Thread.sleep(30);
-                require(!(Boolean)busy.invoke(media)&&!manifest.exists(),"transaction cleared");
+                require(!(Boolean)busy.invoke(media)&&!manifest.exists()&&!prefs.contains("pending"),"transaction cleared "+notifications.peek());
                 JSONArray remaining=new JSONObject(prefs.getString("aiQueueV1","")).getJSONArray("rows");
                 require(remaining.length()==(keep?1:3),"unconfirmed or rolled back");
                 if(keep)require(remaining.getJSONObject(0).getString("key").equals(rows.getJSONObject(1).getString("key")),"wrong remaining item");
