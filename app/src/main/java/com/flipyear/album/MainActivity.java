@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     private String previousAccess = "";
     private boolean launchingVideo;
     private boolean launchingAi;
+    private PixelZoom pixelZoom;
     private boolean readerFullscreen;
     private volatile int pendingWidgetId;
     private android.database.ContentObserver mediaObserver;
@@ -167,6 +168,18 @@ public final class MainActivity extends Activity {
     }
 
     private final class AiBridge {
+        @JavascriptInterface public void pixels(String id){
+            runOnUiThread(()->{
+                if(launchingAi||isFinishing()||isDestroyed()||id==null||id.length()>80)return;
+                if(pixelZoom!=null&&pixelZoom.dialog.isShowing())return;
+                try{
+                    Uri uri=OriginalMedia.photoUri(MainActivity.this,id);
+                    pixelZoom=new PixelZoom(MainActivity.this,uri,null,null,.5f,.5f,false);
+                }catch(Exception e){
+                    android.widget.Toast.makeText(MainActivity.this,"无法打开原片",android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         @JavascriptInterface public void openBatch(String items){
             runOnUiThread(()->{
                 if(launchingAi||isFinishing()||items==null||items.length()>240000)return;
@@ -488,6 +501,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if(pixelZoom!=null)pixelZoom.dismiss();
         if (picker != null) { picker.onReceiveValue(null); picker = null; }
         mediaHandler.removeCallbacks(notifyMedia);
         if (mediaLibrary != null) mediaLibrary.cancelScan();

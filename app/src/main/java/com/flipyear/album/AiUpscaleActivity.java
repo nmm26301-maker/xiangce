@@ -122,6 +122,14 @@ public final class AiUpscaleActivity extends Activity {
     }
     private Button start, stop, compare, saveAlbum, savePhone, detail;
     private DetailCompare detailDialog;
+    private PixelZoom pixelZoom;
+    private Button enlarge;
+    private void openPixels(float x,float y,boolean edited){
+        if(destroyed||!loaded||working||saving||(pixelZoom!=null&&pixelZoom.dialog.isShowing()))return;
+        boolean output=edited&&hasResult();
+        Uri uri=output&&streamedFile!=null?Uri.fromFile(streamedFile):source;
+        pixelZoom=new PixelZoom(this,uri,output?afterPreview:beforePreview,output&&result!=null?result.bitmap:null,x,y,output);
+    }
     private TrialDialog trialDialog;
     private Button trial,restoreSettings,clearCache;
     private android.content.SharedPreferences last;
@@ -205,7 +213,7 @@ public final class AiUpscaleActivity extends Activity {
         TextView note=text("本地处理 · 无需会员 · 原片不会被替换",13);root.addView(note);
         dimensions=text("正在读取尺寸…",14);dimensions.setPadding(0,dp(10),0,dp(8));root.addView(dimensions);
         previewLabel=text("原图预览",14);root.addView(previewLabel);
-        image=new RetouchView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffe7e7e0);
+        image=new RetouchView(this);image.open=(x,y)->openPixels(x,y,showingResult);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffe7e7e0);
         root.addView(image,new LinearLayout.LayoutParams(-1,dp(285)));
         report=text("",14);report.setTextColor(0xff23634d);report.setPadding(0,dp(7),0,dp(7));
         report.setVisibility(View.GONE);root.addView(report);
@@ -231,6 +239,9 @@ public final class AiUpscaleActivity extends Activity {
         });
         LinearLayout.LayoutParams side=new LinearLayout.LayoutParams(0,dp(46),1);side.leftMargin=dp(6);
         fast.addView(compare,side);
+        enlarge=action("高清放大",false);enlarge.setEnabled(false);
+        enlarge.setOnClickListener(v->openPixels(.5f,.5f,true));
+        fast.addView(enlarge,new LinearLayout.LayoutParams(side));
         quickSave=action("保存副本",true);quickSave.setVisibility(View.GONE);quickSave.setOnClickListener(v->saveToPhone());
         fast.addView(quickSave,new LinearLayout.LayoutParams(side));
         detail=button("局部放大对比");detail.setEnabled(false);detail.setOnClickListener(v->{
@@ -420,7 +431,7 @@ public final class AiUpscaleActivity extends Activity {
                 input=reduced?PhotoDecoder.decode(getContentResolver(),source,1600):decodeFull(factor);
                 if(cancel)throw new CancellationException();
                 try(Upscaler sdk=new Upscaler(this)){
-                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,64,4,32_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
+                    enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,selected==Upscaler.Model.RETOUCH_HD?160:64,4,32_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;
@@ -449,7 +460,7 @@ public final class AiUpscaleActivity extends Activity {
                 file=staged(this,UUID.randomUUID().toString());
                 Upscaler.StreamResult r;
                 try(Upscaler sdk=new Upscaler(this)){
-                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
+                    r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,selected==Upscaler.Model.RETOUCH_HD?160:96,4,64_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));if(retouch(selected))report.setText((selected==Upscaler.Model.RETOUCH_HD?"正在精修 · ":"自动修图中 · ")+(100L*done/total)+"%");
@@ -504,12 +515,13 @@ public final class AiUpscaleActivity extends Activity {
         else if(saving)report.setText("正在另存副本…");
         else if(plan()!=null)report.setText(!current?"选区或强度已变化，请重新修图":resultStrength==0?"强度为 0，保留原图":hdResult()?((resultSelection.length==0?"全图":"选区")+"精修 · "+(streamedResult!=null?streamedResult.scale:result.scale)+" 倍 · "+adjustments(plan())):adjustments(plan()));
         else report.setText(status.getText());
+        enlarge.setEnabled(idle);enlarge.setVisibility(plan()!=null&&!current?View.GONE:View.VISIBLE);
         detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&current&&hasResult());
     }
     private void refreshPreview(){
         image.showSplit(split?beforePreview:null,split?afterPreview:null);
         image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);
-        previewLabel.setText(split?("原图与"+styleLabels[currentStyle()]+" · 左右拖动对比"):showingResult&&afterPreview!=null?(plan()!=null?"修图效果":"高清图预览"):"原图预览");
+        previewLabel.setText(split?("原图与"+styleLabels[currentStyle()]+" · 拖动对比，双击放大"):showingResult&&afterPreview!=null?(plan()!=null?"修图效果":"高清图预览"):"原图预览");
         compare.setText(split?"查看效果":showingResult?"查看原图":plan()!=null?"滑动对比":"查看高清图");
     }
     private void clearResult(){
@@ -624,6 +636,7 @@ public final class AiUpscaleActivity extends Activity {
     @Override protected void onDestroy(){
         if(editor!=null)editor.dismiss();
         if(trialDialog!=null)trialDialog.dismiss();
+        if(pixelZoom!=null)pixelZoom.dismiss();
         if(detailDialog!=null)detailDialog.dismiss();
         destroyed=true;cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
         if(exportFile!=null)exportFile.delete();image.setImageDrawable(null);

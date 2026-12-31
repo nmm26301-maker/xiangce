@@ -397,7 +397,7 @@ public final class AiBatchActivity extends Activity {
         final Upscaler.Model selectedModel=new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.GENTLE_PHOTO,Upscaler.Model.PHOTO,Upscaler.Model.ANIME,Upscaler.Model.DENOISE,Upscaler.Model.AUTO_SELECT,Upscaler.Model.AUTO_RETOUCH,Upscaler.Model.RETOUCH_VIVID,Upscaler.Model.RETOUCH_SMART,Upscaler.Model.RETOUCH_STRONG,Upscaler.Model.RETOUCH_HD}[mode.getSelectedItemPosition()];
         final int factor=(selectedModel==Upscaler.Model.DENOISE||selectedModel==Upscaler.Model.AUTO_RETOUCH||selectedModel==Upscaler.Model.RETOUCH_VIVID||selectedModel==Upscaler.Model.RETOUCH_SMART||selectedModel==Upscaler.Model.RETOUCH_STRONG)?1:new int[]{1,2,4}[scale.getSelectedItemPosition()];
         final int sigma=selectedModel==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[noise.getSelectedItemPosition()]:25;final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
-        final Upscaler.Options options=new Upscaler.Options(selectedModel,use,factor,96,4,64_000_000L,sigma).withStrength(strength.value());
+        final Upscaler.Options options=new Upscaler.Options(selectedModel,use,factor,selectedModel==Upscaler.Model.RETOUCH_HD?160:96,4,64_000_000L,sigma).withStrength(strength.value());
         final JSONObject job=new JSONObject();
         try{
             JSONArray rows=new JSONArray();

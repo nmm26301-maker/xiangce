@@ -844,7 +844,24 @@ public final class AiSmoke extends Instrumentation {
         full.bitmap.recycle();zero.bitmap.recycle();masked.bitmap.recycle();
         // Compare the full HD pipeline with its stream export and a legacy same-size edit.
         Upscaler.Options hd=Upscaler.Options.hdRetouch(2);
+        Bitmap warm=Bitmap.createScaledBitmap(input,40,32,true);
+        sdk.enhance(warm,hd,null).bitmap.recycle();warm.recycle();
+        Upscaler.Options previous=new Upscaler.Options(Upscaler.Model.RETOUCH_HD,Upscaler.Backend.AUTO,2,96,4,64_000_000L);
+        long before=android.os.SystemClock.elapsedRealtime();
+        Upscaler.Result legacy=sdk.enhance(input,previous,null);
+        long oldMs=android.os.SystemClock.elapsedRealtime()-before;
+        int[] legacyPixels=pixels(legacy.bitmap);legacy.bitmap.recycle();
+        before=android.os.SystemClock.elapsedRealtime();
         Upscaler.Result twice=sdk.enhance(input,hd,null);
+        long newMs=android.os.SystemClock.elapsedRealtime()-before;
+        int[] latest=pixels(twice.bitmap);
+        long diffs=0;int worst=0;
+        for(int i=0;i<latest.length;i++)for(int k=0;k<24;k+=8){
+            int d=Math.abs((latest[i]>>>k&255)-(legacyPixels[i]>>>k&255));
+            diffs+=d;worst=Math.max(worst,d);
+        }
+        require(legacy.backend==twice.backend&&diffs<latest.length*3L,"HD tile parity");
+        android.util.Log.i("FlipYearAiSmoke","SPEED_PASS "+w+"x"+h+" 2x "+twice.backend+" old96_ms="+oldMs+" new160_ms="+newMs+" max_diff="+worst+" sum="+diffs);
         require(twice.model==Upscaler.Model.RETOUCH_HD&&twice.adjustments.strongStyle&&twice.bitmap.getWidth()==w*2&&twice.bitmap.getHeight()==h*2,"HD dimensions");
         int[] hdPixels=pixels(twice.bitmap);twice.bitmap.recycle();
         Bitmap small=Bitmap.createScaledBitmap(input,48,32,true);
@@ -881,9 +898,33 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.4-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.5-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
+            long opened=android.os.SystemClock.elapsedRealtime();
+            runOnMainSync(()->((android.view.View)member(page,"enlarge")).performClick());waitForIdleSync();
+            Object viewer=member(page,"pixelZoom");require(viewer!=null,"viewer not launched");
+            for(int i=0;i<200&&member(viewer,"patch")==null;i++){Thread.sleep(20);waitForIdleSync();}
+            long firstMs=android.os.SystemClock.elapsedRealtime()-opened;
+            Bitmap tile=(Bitmap)member(viewer,"patch");
+            require(tile!=null&&(Integer)member(viewer,"sample")==1&&(Float)member(viewer,"scale")==1f,"1:1 not ready");
+            android.graphics.Rect area=(android.graphics.Rect)member(viewer,"loaded");
+            int[] part=pixels(tile);
+            for(int i=0;i<part.length;i++)if(part[i]!=actual[(area.top+i/area.width())*(w*2)+area.left+i%area.width()])throw new AssertionError("1:1 mismatch");
+            android.view.View root=((android.app.Dialog)member(viewer,"dialog")).getWindow().getDecorView();
+            int reads=(Integer)member(viewer,"reads");
+            runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
+            require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
+            Bitmap zoomScreen=getUiAutomation().takeScreenshot();
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.5-zoom.png"))){
+                zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
+            }finally{zoomScreen.recycle();}
+            runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();
+            require((Float)member(viewer,"scale")==4f&&(Integer)member(viewer,"reads")==reads,"4x cache");
+            runOnMainSync(()->button(root,"1:1"));Thread.sleep(120);waitForIdleSync();
+            require((Float)member(viewer,"scale")==1f,"return to 1:1");
+            runOnMainSync(()->call(viewer,"dismiss"));waitForIdleSync();
+            android.util.Log.i("FlipYearAiSmoke","ZOOM_PASS "+part.length+" pixels matched PNG, 1x/2x/4x/1x reads="+reads+" open_ms="+firstMs);
             for(int i=0;i<3;i++){
                 runOnMainSync(()->((android.view.View)member(page,"compare")).performClick());waitForIdleSync();
                 require((Boolean)member(page,"split")== (i==2)&&(Boolean)member(page,"showingResult")== (i!=1),"compare toggle");

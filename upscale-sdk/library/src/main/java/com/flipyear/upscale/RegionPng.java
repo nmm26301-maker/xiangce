@@ -45,22 +45,40 @@ final class RegionPng {
                     try(FileOutputStream file=new FileOutputStream(output); BufferedOutputStream buffered=new BufferedOutputStream(file,65536);
                         Png png=new Png(buffered,ow,oh)){
                         if(progress!=null)progress.onProgress(0,total,backend);
+                        int[] strip=new int[ow*stripHeight*o.scale];
                         for(int y=0;y<h;y+=stripHeight){
                             check.run();
                             int ch=Math.min(stripHeight,h-y),rows=ch*o.scale;
-                            int[] strip=new int[ow*rows];
+                            if(rows*ow!=strip.length)strip=new int[ow*rows];
                             if(journal!=null&&journal.read(y,strip)){
                                 int count=(w+tile-1)/tile;
                                 done+=count;reused+=count;
                                 if(progress!=null)progress.onProgress(done,total,backend);
                             }else{
+                                // Decode a bounded horizontal band once. PNG otherwise replays rows for every column.
+                                int pad=Upscaler.padding(o.model),top=Math.max(0,y-pad),bottom=Math.min(h,y+ch+pad);
+                                Bitmap band=null;
+                                if(o.model==Upscaler.Model.RETOUCH_HD&&w>tile&&(long)w*(bottom-top)<=1_600_000L){
+                                    try{band=decode(decoder,orientation,rw,rh,0,top,w,bottom);}
+                                    catch(IOException|RuntimeException|OutOfMemoryError retry){band=null;}
+                                }
+                                try{
                                 for(int x=0;x<w;x+=tile){
                                     check.run();
                                     int cw=Math.min(tile,w-x),rowWidth=cw*o.scale;
-                                    int[] out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null,null);
+                                    int[] out;
+                                    if(band==null)out=tilePixels(decoder,orientation,rw,rh,x,y,cw,ch,handle,o,null,null);
+                                    else{
+                                        int left=Math.max(0,x-pad),pw=Math.min(w,x+cw+pad)-left,ph=bottom-top;
+                                        int[] src=new int[pw*ph];
+                                        band.getPixels(src,0,pw,left,0,pw,ph);
+                                        out=DetailBlend.render(handle,src,pw,ph,x-left,y-top,cw,ch,o,
+                                            Selection.mask(o.selections,ow,oh),x*o.scale,y*o.scale,null);
+                                    }
                                     for(int row=0;row<rows;row++)System.arraycopy(out,row*rowWidth,strip,row*ow+x*o.scale,rowWidth);
                                     if(progress!=null)progress.onProgress(++done,total,backend);
                                 }
+                                }finally{if(band!=null)band.recycle();}
                                 if(journal!=null)journal.append(y,strip);
                             }
                             for(int row=0;row<rows;row++){check.run();png.row(strip,row*ow);}

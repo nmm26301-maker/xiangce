@@ -42,6 +42,15 @@ final class PhotoRegions {
                     if (image == null) throw new IOException("Original region unavailable");
                 } finally { decoder.recycle(); }
             }
+            image=orient(image,orientation);
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            if (!image.compress(Bitmap.CompressFormat.PNG,100,encoded)) throw new IOException("Region encoding failed");
+            return response("image/png",encoded.toByteArray());
+        } catch (Exception | OutOfMemoryError e) {
+            return new WebResourceResponse("text/plain","UTF-8",404,"Unavailable",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(new byte[0]));
+        } finally { if (image != null) image.recycle(); }
+    }
+    static Bitmap orient(Bitmap image,int orientation){
             Matrix transform = new Matrix();
             switch (orientation) {
                 case 2: transform.setScale(-1,1); break;
@@ -57,12 +66,7 @@ final class PhotoRegions {
                 Bitmap upright = Bitmap.createBitmap(image,0,0,image.getWidth(),image.getHeight(),transform,false);
                 if (upright != image) image.recycle(); image = upright;
             }
-            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
-            if (!image.compress(Bitmap.CompressFormat.PNG,100,encoded)) throw new IOException("Region encoding failed");
-            return response("image/png",encoded.toByteArray());
-        } catch (Exception | OutOfMemoryError e) {
-            return new WebResourceResponse("text/plain","UTF-8",404,"Unavailable",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(new byte[0]));
-        } finally { if (image != null) image.recycle(); }
+            return image;
     }
     private static int number(Uri request, String name) {
         String value = request.getQueryParameter(name);

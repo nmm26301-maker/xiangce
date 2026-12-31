@@ -13,6 +13,13 @@
  auto.type='button';auto.className='primary';auto.id='autoRetouchOriginal';
  auto.textContent='自动修图';auto.hidden=true;
  if(typeof AiUpscale.retouch==='function')actions.insertBefore(auto,button);
+ const pixels=document.createElement('button');
+ pixels.type='button';pixels.className='secondary';pixels.id='pixelZoom';pixels.textContent='高清放大';pixels.hidden=true;
+ if(typeof AiUpscale.pixels==='function')actions.insertBefore(pixels,button);
+ pixels.onclick=()=>{
+  const p=photoSet[photoAt],id=originalReference(p);
+  if(id&&!isVideo(p))AiUpscale.pixels(id);
+ };
  const batch=document.createElement('button');
  batch.type='button';batch.className='secondary';batch.id='enhanceBatch';batch.textContent='批量高清化';batch.hidden=true;
  if(typeof AiUpscale.openBatch==='function')actions.insertBefore(batch,button.nextSibling);
@@ -36,6 +43,7 @@
  function refresh(){
   const p=photoSet[photoAt];
   button.hidden=!p||isVideo(p)||!originalReference(p);
+  pixels.hidden=button.hidden||typeof AiUpscale.pixels!=="function";
   auto.hidden=button.hidden||typeof AiUpscale.retouch!=="function";
   batch.hidden=!p||typeof AiUpscale.openBatch!=="function";
  }
