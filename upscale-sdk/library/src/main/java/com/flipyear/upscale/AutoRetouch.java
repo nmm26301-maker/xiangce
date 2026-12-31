@@ -24,6 +24,13 @@ public final class AutoRetouch {
     public static AutoRetouch analyze(int[] pixels,int width,int height){
         return analyze(pixels,width,height,false);
     }
+    static AutoRetouch analyzeFine(int[] pixels,int width,int height){
+        AutoRetouch p=analyze(pixels,width,height);
+        // A dark backdrop or hair is not evidence that the entire portrait is underexposed.
+        int shift=p.exposure>0?Math.min(6,Math.round(p.exposure*.15f)):Math.max(-3,Math.round(p.exposure*.1f));
+        int contrast=p.clarity==0?0:Math.min(4,2+p.contrast/6);
+        return new AutoRetouch(shift,0,0,contrast,0,0,12,1,1,1,false);
+    }
     public static AutoRetouch analyzeVivid(int[] pixels,int width,int height){
         return analyze(pixels,width,height,true);
     }

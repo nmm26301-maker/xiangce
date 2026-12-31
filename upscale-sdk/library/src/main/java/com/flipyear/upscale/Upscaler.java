@@ -21,7 +21,7 @@ public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
         FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
-        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID(""), RETOUCH_SMART(""), RETOUCH_STRONG(""), RETOUCH_HD("realesr-general-x4v3");
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID(""), RETOUCH_SMART(""), RETOUCH_STRONG(""), RETOUCH_HD("realesr-general-x4v3"), RETOUCH_FINE("");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -72,7 +72,9 @@ public final class Upscaler implements AutoCloseable {
         public static Options strongRetouch(){return new Options(Model.RETOUCH_STRONG,Backend.CPU,1,160,1,64_000_000L);}
         /** Full-frame exposure, colour, local denoising and neural detail restoration. */
         public static Options hdRetouch(int scale){return new Options(Model.RETOUCH_HD,Backend.AUTO,scale,160,4,64_000_000L);}
-        private boolean retouch(){return model==Model.RETOUCH_HD||model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART||model==Model.RETOUCH_STRONG;}
+        /** Gentle retouch at 1x, 2x or 4x. Preserve chroma and enlarge without neural reconstruction. */
+        public static Options naturalHd(int scale){return new Options(Model.RETOUCH_FINE,Backend.CPU,scale,160,1,64_000_000L);}
+        private boolean retouch(){return model==Model.RETOUCH_FINE||model==Model.RETOUCH_HD||model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART||model==Model.RETOUCH_STRONG;}
         private Options measured(AutoRetouch plan){
             return new Options(model,model==Model.RETOUCH_HD?backend:Backend.CPU,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,selections,plan);
         }
@@ -393,10 +395,11 @@ public final class Upscaler implements AutoCloseable {
             w=sample.getWidth();h=sample.getHeight();
             int[] pixels=new int[w*h];sample.getPixels(pixels,0,w,0,0,w,h);
             if(style==Model.RETOUCH_SMART||(style==Model.RETOUCH_STRONG||style==Model.RETOUCH_HD))return AutoRetouch.analyzeSmart(pixels,w,h,texture,(style==Model.RETOUCH_STRONG||style==Model.RETOUCH_HD));
+            if(style==Model.RETOUCH_FINE)return AutoRetouch.analyzeFine(pixels,w,h);
             return style==Model.RETOUCH_VIVID?AutoRetouch.analyzeVivid(pixels,w,h):AutoRetouch.analyze(pixels,w,h);
         }finally{if(sample!=input)sample.recycle();}
     }
-    static int padding(Model model){return model==Model.RETOUCH_HD?36+SmartRetouch.STRONG_RADIUS:model==Model.RETOUCH_STRONG?SmartRetouch.STRONG_RADIUS:model==Model.RETOUCH_SMART?SmartRetouch.RADIUS:model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
+    static int padding(Model model){return model==Model.RETOUCH_FINE?NaturalHd.PAD:model==Model.RETOUCH_HD?36+SmartRetouch.STRONG_RADIUS:model==Model.RETOUCH_STRONG?SmartRetouch.STRONG_RADIUS:model==Model.RETOUCH_SMART?SmartRetouch.RADIUS:model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
     private void checkCancellation() {
         if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
     }

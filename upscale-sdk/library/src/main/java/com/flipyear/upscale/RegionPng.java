@@ -58,7 +58,7 @@ final class RegionPng {
                                 // Decode a bounded horizontal band once. PNG otherwise replays rows for every column.
                                 int pad=Upscaler.padding(o.model),top=Math.max(0,y-pad),bottom=Math.min(h,y+ch+pad);
                                 Bitmap band=null;
-                                if(o.model==Upscaler.Model.RETOUCH_HD&&w>tile&&(long)w*(bottom-top)<=1_600_000L){
+                                if((o.model==Upscaler.Model.RETOUCH_FINE||o.model==Upscaler.Model.RETOUCH_HD)&&w>tile&&(long)w*(bottom-top)<=1_600_000L){
                                     try{band=decode(decoder,orientation,rw,rh,0,top,w,bottom);}
                                     catch(IOException|RuntimeException|OutOfMemoryError retry){band=null;}
                                 }

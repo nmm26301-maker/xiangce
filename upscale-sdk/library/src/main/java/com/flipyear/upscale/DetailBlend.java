@@ -18,7 +18,7 @@ final class DetailBlend {
     }
     // Pixel-centre bilinear sampling. Alpha-weighted colour avoids pulling black from transparent neighbours.
     // Keep the same source alpha as the native engine for every strength.
-    private static int sample(int[] src,int w,int h,int left,int top,int x,int y,int s){
+    static int sample(int[] src,int w,int h,int left,int top,int x,int y,int s){
         if(s==1)return src[(top+y)*w+left+x];
         int d=s*2;
         int fx=Math.max(0,Math.min((w-1)*d,left*d+2*x+1-s));
@@ -58,6 +58,8 @@ final class DetailBlend {
         boolean skip=mask!=null&&mask.skip(ox,oy,ow,oh);
         int[] neural;
         if(skip)neural=new int[ow*oh];
+        else if(o.model==Upscaler.Model.RETOUCH_FINE)
+            neural=NaturalHd.render(src,w,h,left,top,cw,ch,scale,o.plan);
         else if(o.model==Upscaler.Model.RETOUCH_HD){
             // Leave the original halo untouched for masks, live strength, and 0% output.
             int[] toned=o.plan.render(src,w,h,0,0,w,h);
