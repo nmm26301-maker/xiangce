@@ -15,4 +15,8 @@ with zipfile.ZipFile(apk) as z,zipfile.ZipFile(aar) as s:
         assert hashlib.sha256(z.read(target)).digest()==hashlib.sha256(s.read(n)).digest(),target
     assert "assets/ai-upscale.js" in z.namelist()
     assert "classes.dex" in z.namelist()
+    for abi in ("arm64-v8a","armeabi-v7a","x86_64"):
+        for so in ("libonnxruntime.so","libonnxruntime4j_jni.so"):
+            assert z.getinfo("lib/"+abi+"/"+so).compress_type==zipfile.ZIP_STORED
+    assert "assets/local-ai-licenses/MODEL-SOURCES.txt" in z.namelist()
 print("APK contains exact AAR models, all native ABIs and Android AI entry.")

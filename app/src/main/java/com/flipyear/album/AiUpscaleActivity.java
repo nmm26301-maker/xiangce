@@ -31,7 +31,7 @@ import java.util.concurrent.Executors;
 public final class AiUpscaleActivity extends Activity {
     static final int REQUEST=222;
     static final String AUTO="autoRetouch";
-    private Button quick,quickSave;
+    private Button quick,quickSave,studio;
     private LinearLayout styleRow;
     private final Button[] styles=new Button[7];
     private static final String[] styleLabels={"强效","智能","柔和","通透","重建","自然","精修"};
@@ -261,6 +261,13 @@ public final class AiUpscaleActivity extends Activity {
             if(loaded&&!working&&!saving)editor=new SelectionDialog(this,beforePreview,selection,this::chooseArea);
         });
         root.addView(editArea);
+        studio=button("更多 AI 修图 · 消除 / 人像 / 生成式 / 调色");studio.setEnabled(false);
+        studio.setOnClickListener(v->{
+            if(!loaded||working||saving)return;
+            Intent i=new Intent(this,LocalAiStudioActivity.class);
+            i.putExtra(SOURCE,sourceId).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,name);
+            startActivityForResult(i,LocalAiStudioActivity.REQUEST);
+        });root.addView(studio);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
         addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 柔和","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效","AI 重建 · 旧版精修","自然精修 · 柔和光色","AI 精修 · 原片细节恢复"});
         strength=new StrengthControl(this,100,value->{
@@ -506,7 +513,7 @@ public final class AiUpscaleActivity extends Activity {
         restoreSettings.setVisibility(idle&&sourceId!=null&&sourceId.equals(last.getString("source",""))?View.VISIBLE:View.GONE);
         String[] partial=idle?resumeDir().list():null;
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
-        editArea.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
+        editArea.setEnabled(idle);studio.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE&&!fixedSize());noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle&&!cpuOnly());
         styleRow.setVisibility(plan()!=null?View.VISIBLE:View.GONE);
         if(plan()!=null)for(int i=0;i<styles.length;i++){
@@ -624,6 +631,7 @@ public final class AiUpscaleActivity extends Activity {
     private void savedPhone(String value){if(destroyed)return;saving=false;status.setText(value);updateControls();if(plan()!=null)report.setText(value);}
     @Override protected void onActivityResult(int code,int resultCode,Intent data){
         super.onActivityResult(code,resultCode,data);
+        if(code==LocalAiStudioActivity.REQUEST){if(resultCode==RESULT_OK&&data!=null){setResult(RESULT_OK,data);finish();}return;}
         if(code!=EXPORT)return;
         File f=exportFile;exportFile=null;
         if(f==null||resultCode!=RESULT_OK||data==null||data.getData()==null){if(f!=null)f.delete();savedPhone("已取消保存。");return;}

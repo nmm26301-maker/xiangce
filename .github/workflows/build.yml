@@ -44,6 +44,9 @@ jobs:
       - name: Java policy regression tests
         run: |
           bash tests/native-policy.sh
+          out=$(mktemp -d)
+          javac --release 8 -d "$out" app/src/main/java/com/flipyear/album/LocalAiMath.java tests/LocalAiMathTest.java
+          java -cp "$out" com.flipyear.album.LocalAiMathTest
       - name: Install browser dependencies
         run: |
           npm install --no-save playwright@1.56.1 sharp@0.34.5
@@ -157,7 +160,7 @@ jobs:
           path: upscale-sdk/dist
       - uses: actions/download-artifact@v4
         with:
-          name: FlipYear-v2.17.7-debug-apk
+          name: FlipYear-v2.18.0-debug-apk
       - name: Prepare Android SDK and KVM
         run: |
           manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
@@ -177,10 +180,10 @@ jobs:
       - name: Save Android retouch preview
         uses: actions/upload-artifact@v4
         with:
-          name: FlipYear-v2.17.7-retouch
+          name: FlipYear-v2.18.0-retouch
           path: |
-            FlipYear-v2.17.7-retouch.png
-            FlipYear-v2.17.7-zoom.png
+            FlipYear-v2.18.0-retouch.png
+            FlipYear-v2.18.0-zoom.png
             ai-chart.png
             hd.png
             strong.png

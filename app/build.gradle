@@ -13,4 +13,4 @@ android {
 }
 
 // Build upscale-sdk first; release AAR carries all offline models and native code.
-dependencies { implementation files('../upscale-sdk/library/build/outputs/aar/library-release.aar') }
+dependencies { implementation files('../upscale-sdk/library/build/outputs/aar/library-release.aar'); implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0' }

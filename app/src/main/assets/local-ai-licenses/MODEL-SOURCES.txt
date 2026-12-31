@@ -1,0 +1,17 @@
+Optional local AI models (separately downloaded by the user):
+LaMa: advimman/lama (https://github.com/advimman/lama), Apache-2.0.
+ONNX port: https://huggingface.co/sapienkit/LaMa-ONNX, Apache-2.0.
+Suvorov et al., Resolution-robust Large Mask Inpainting with Fourier Convolutions, WACV 2022.
+Places2 dataset CC-BY 4.0, attribution to its authors.
+SHA256 lama_fp32.onnx: 1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6
+Skin Retouching: iic/cv_unet_skin_retouching_torch v1.0.4, ModelScope Apache-2.0.
+Checkpoint https://www.modelscope.cn/models/iic/cv_unet_skin_retouching_torch/resolve/v1.0.4/pytorch_model.pt
+SHA256 original checkpoint: 760d0c0b95c4e0a692165677fe2b82dbdf8fbbd4a3780ca966599c627b082993
+Converted to ONNX opset 11, generator only. Conversion reference:
+https://github.com/aoguai/skin-retouching-onnxruntime/tree/36bf4aa9b334957806b65f8eaf7a319aedd45dd3
+SHA256 retouch_generator.onnx: 9cd9d7fe96eb0f76175405e138c555dd14a45b8b590636aef87ddcc5cc84dc10
+Lei et al., ABPN: Adaptive Blend Pyramid Network for Real-Time Local Retouching of Ultra High-Resolution Photo, CVPR 2022.
+The original model is by Alibaba/ModelScope; the export is not an official Android model.
+This app includes only the main smoothing network option, not the entire face detection, skin masking, and blemish detection pipeline.
+Local Dream and CalibRaw are separately installed companion apps, not bundled binaries.
+ONNX Runtime Android 1.22.0, Microsoft MIT license. See ONNXRuntime-LICENSE and ThirdPartyNotices.
