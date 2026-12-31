@@ -21,7 +21,7 @@ public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
         FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
-        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH("");
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID("");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -48,7 +48,7 @@ public final class Upscaler implements AutoCloseable {
         }
         private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,java.util.List<Selection> areas,AutoRetouch plan) {
             this.plan=plan;
-            if(model==Model.AUTO_RETOUCH&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
+            if((model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID)&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
             this.selections=areas;
             this.selection=areas.isEmpty()?null:areas.get(0);
             this.strength=DetailBlend.checked(strength);
@@ -65,6 +65,9 @@ public final class Upscaler implements AutoCloseable {
         }
         /** Same-size local retouch, with fresh measurements for each input. */
         public static Options autoRetouch(){return new Options(Model.AUTO_RETOUCH,Backend.CPU,1,160,1,64_000_000L);}
+        /** Stronger same-size retouch with adaptive tone and local contrast. */
+        public static Options vividRetouch(){return new Options(Model.RETOUCH_VIVID,Backend.CPU,1,160,1,64_000_000L);}
+        private boolean retouch(){return model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID;}
         private Options measured(AutoRetouch plan){
             return new Options(model,Backend.CPU,1,tileSize,threads,maxOutputPixels,noiseSigma,strength,selections,plan);
         }
@@ -169,7 +172,7 @@ public final class Upscaler implements AutoCloseable {
         if(!(x>=0&&x<=1&&y>=0&&y<=1))throw new IllegalArgumentException("Preview coordinates must be 0..1");
         if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires full-frame detection");
         checkCancellation();
-        if(options.model==Model.AUTO_RETOUCH)options=options.measured(measure(resolver,source));
+        if(options.retouch())options=options.measured(measure(resolver,source,options.model));
         if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(resolver,source,options.scale));
         synchronized(NATIVE_LOCK){
             checkCancellation();
@@ -221,7 +224,7 @@ public final class Upscaler implements AutoCloseable {
         if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires a full bitmap");
         if(output.exists())throw new IOException("Destination already exists");
         checkCancellation();
-        if(options.model==Model.AUTO_RETOUCH)options=options.measured(measure(resolver,source));
+        if(options.retouch())options=options.measured(measure(resolver,source,options.model));
         if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(resolver,source,options.scale));
         synchronized(NATIVE_LOCK){
             checkCancellation();
@@ -274,7 +277,7 @@ public final class Upscaler implements AutoCloseable {
                 if (input == null) throw new UpscaleException("Cannot read hardware bitmap");
             }
             checkCancellation();
-            if(options.model==Model.AUTO_RETOUCH)options=options.measured(measure(input));
+            if(options.retouch())options=options.measured(measure(input,options.model));
             if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(input,options.scale));
             synchronized (NATIVE_LOCK) {
                 checkCancellation();
@@ -332,7 +335,7 @@ public final class Upscaler implements AutoCloseable {
             if (!success) {releaseNative();if(output!=null)output.recycle();}
         }
     }
-    private AutoRetouch measure(ContentResolver resolver,Uri uri)throws IOException{
+    private AutoRetouch measure(ContentResolver resolver,Uri uri,Model style)throws IOException{
         android.graphics.BitmapFactory.Options opt=new android.graphics.BitmapFactory.Options();
         opt.inJustDecodeBounds=true;opt.inScaled=false;
         try(java.io.InputStream in=resolver.openInputStream(uri)){
@@ -346,10 +349,10 @@ public final class Upscaler implements AutoCloseable {
         try(java.io.InputStream in=resolver.openInputStream(uri)){
             Bitmap b=android.graphics.BitmapFactory.decodeStream(in,null,opt);
             if(b==null)throw new IOException("Cannot analyze photo");
-            try{return measure(b);}finally{b.recycle();}
+            try{return measure(b,style);}finally{b.recycle();}
         }
     }
-    private AutoRetouch measure(Bitmap input){
+    private AutoRetouch measure(Bitmap input,Model style){
         checkCancellation();
         int w=input.getWidth(),h=input.getHeight();
         float ratio=Math.min(1,768f/Math.max(w,h));
@@ -357,10 +360,10 @@ public final class Upscaler implements AutoCloseable {
         try{
             w=sample.getWidth();h=sample.getHeight();
             int[] pixels=new int[w*h];sample.getPixels(pixels,0,w,0,0,w,h);
-            return AutoRetouch.analyze(pixels,w,h);
+            return style==Model.RETOUCH_VIVID?AutoRetouch.analyzeVivid(pixels,w,h):AutoRetouch.analyze(pixels,w,h);
         }finally{if(sample!=input)sample.recycle();}
     }
-    static int padding(Model model){return model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
+    static int padding(Model model){return model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
     private void checkCancellation() {
         if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
     }

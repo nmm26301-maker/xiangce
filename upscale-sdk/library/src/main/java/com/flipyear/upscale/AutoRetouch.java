@@ -2,6 +2,9 @@ package com.flipyear.upscale;
 
 /** A per-image, immutable tonal and detail plan for natural, same-size edits. */
 public final class AutoRetouch {
+    /** True for the higher contrast style. Natural mode retains the original curves. */
+    public final boolean vividStyle;
+    static final int RADIUS=6;
     public final int exposure,shadows,highlights,contrast,vibrance,denoise,clarity;
     public final float redGain,greenGain,blueGain;
     private final float[] tone=new float[256];
@@ -16,6 +19,12 @@ public final class AutoRetouch {
     }
     /** Analyze an ARGB thumbnail. Ignore nearly transparent samples, avoid extreme colour casts. */
     public static AutoRetouch analyze(int[] pixels,int width,int height){
+        return analyze(pixels,width,height,false);
+    }
+    public static AutoRetouch analyzeVivid(int[] pixels,int width,int height){
+        return analyze(pixels,width,height,true);
+    }
+    private static AutoRetouch analyze(int[] pixels,int width,int height,boolean plus){
         if(width<1||height<1||width>1024||height>1024||pixels.length!=width*height)
             throw new IllegalArgumentException("Supply a thumbnail up to 1024 pixels per side");
         int[] hist=new int[256],detail=new int[256];
@@ -36,7 +45,7 @@ public final class AutoRetouch {
                 }
             }
         }
-        if(count<16)return new AutoRetouch(0,0,0,0,0,0,0,1,1,1);
+        if(count<16)return new AutoRetouch(0,0,0,0,0,0,0,1,1,1,plus);
         int p10=percentile(hist,count,10),mid=percentile(hist,count,50),p90=percentile(hist,count,90);
         float spread=p90-p10;
         int exposure=Math.round(clamp((mid<108?108-mid:mid>155?155-mid:0)*.60f,-31,43));
@@ -55,12 +64,31 @@ public final class AutoRetouch {
             gg=1+clamp((average/greens-1)*trust,-.065f,.065f);
             bg=1+clamp((average/blues-1)*trust,-.065f,.065f);
         }
-        return new AutoRetouch(exposure,shadow,highlight,contrast,vivid,denoise,clarity,rg,gg,bg);
+        if(plus&&spread>=8){
+            int lo=percentile(hist,count,4),hi=percentile(hist,count,96);
+            // Expand compressed histograms while leaving headroom for highlights.
+            int range=hi-lo;
+            float flatness=clamp((218-range)/125f,0,1);
+            float room=clamp((218-hi)/70f,0,1);
+            int gain=Math.round(clamp((139-mid)*.42f,-23,38)*(mid<139?.30f+.70f*room:1));
+            int lift=Math.round(clamp((75-lo)*.27f,0,18));
+            int recover=Math.round(clamp((hi-210)*.23f,0,10));
+            int colour=Math.round(clamp(47-chroma/(float)count*.22f,20,45));
+            int structure=Math.round(clamp(55-4*noise,0,50));
+            float textureConfidence=clamp((range-5f*noise)/48f,0,1);
+            int stretch=Math.round((.10f+.65f*flatness)*100*textureConfidence);
+            colour=Math.round((colour+flatness*16)*(.45f+.55f*textureConfidence));
+            AutoRetouch p=new AutoRetouch(gain,lift,recover,stretch,colour,denoise,structure,rg,gg,bg,true);
+            p.buildVividCurve(lo,hi,mid);
+            return p;
+        }
+        return new AutoRetouch(exposure,shadow,highlight,contrast,vivid,denoise,clarity,rg,gg,bg,plus);
     }
-    private AutoRetouch(int exp,int shadow,int highlight,int cont,int vivid,int noise,int sharp,float rg,float gg,float bg){
+    private AutoRetouch(int exp,int shadow,int highlight,int cont,int vivid,int noise,int sharp,float rg,float gg,float bg,boolean plus){
+        vividStyle=plus;
         exposure=exp;shadows=shadow;highlights=highlight;contrast=cont;vibrance=vivid;denoise=noise;clarity=sharp;
         redGain=rg;greenGain=gg;blueGain=bg;
-        int range=14+noise;
+        int range=(plus?28:14)+noise;
         for(int k=0;k<256;k++){
             float f=k/255f,bell=4*f*(1-f);
             // Endpoints stay anchored. A smooth shoulder keeps bright areas from hard clipping.
@@ -71,12 +99,57 @@ public final class AutoRetouch {
             weight[k]=k>=range?0:(range-k)*128/range;
         }
     }
+    private void buildVividCurve(int lo,int hi,int mid){
+        // Linear through the body of the histogram, rational toes with continuous slopes.
+        float slope=1+contrast*.01f;
+        float anchor=mid+(128-mid)*clamp((hi-143)/60f,0,1);
+        float pivot=anchor+exposure;
+        float shift=clamp(128f-(pivot+((lo+hi)*.5f-anchor)*slope),-35,35)*clamp((215-(hi-lo))/115f,0,.85f);
+        for(int k=0;k<256;k++){
+            float v=pivot+shift+(k-anchor)*slope;
+            float low=38,high=222;
+            if(v<low)v=low*low/(2*low-v);
+            else if(v>high)v=255-(255-high)*(255-high)/(255-2*high+v);
+            float f=k/255f, bell=f*(1-f)*4;
+            float d=shadows*bell*(1-f)*(1-f)*2.4f-highlights*bell*f*f*1.8f;
+            float blend=clamp(Math.min(k,255-k)/36f,0,1);
+            float headroom=clamp((hi-147)/56f,0,1);
+            float mix=headroom*clamp((k-102)/96f,0,1)*.68f;
+            float target=k+((v+d-k)*(1-mix))*blend;
+            // Prevent flat plateaus near a compressed toe or shoulder.
+            tone[k]=clamp(k==0?0:Math.max(tone[k-1]+.25f,target),0,255-(255-k)*.25f);
+        }
+    }
     public boolean adjustsColor(){return Math.max(Math.abs(redGain-1),Math.max(Math.abs(greenGain-1),Math.abs(blueGain-1)))>.005f;}
-    String cacheKey(){return "retouch1:"+exposure+","+shadows+","+highlights+","+contrast+","+vibrance+
-        ","+denoise+","+clarity+","+redGain+","+greenGain+","+blueGain+"|";}
-    // Source contains a one-pixel halo. No tile-local statistics: boundaries and previews agree.
+    String cacheKey(){return (vividStyle?"vivid1:":"retouch1:")+exposure+","+shadows+","+highlights+","+contrast+","+vibrance+
+        ","+denoise+","+clarity+","+redGain+","+greenGain+","+blueGain+(vividStyle?":"+java.util.Arrays.hashCode(tone):"")+"|";}
+    // Integral sums make local contrast independent of tile size. Transparent samples do not vote.
+    private static final class Local {
+        final int[] lum,count;
+        final int stride,width,height;
+        Local(int[] src,int w,int h){
+            width=w;height=h;stride=w+1;
+            lum=new int[stride*(h+1)];count=new int[lum.length];
+            for(int row=0;row<h;row++){
+                int total=0,n=0;
+                for(int x=0;x<w;x++){
+                    int p=src[row*w+x],i=(row+1)*stride+x+1;
+                    if((p>>>24)>=192){total+=y(p);n++;}
+                    lum[i]=total+lum[i-stride];count[i]=n+count[i-stride];
+                }
+            }
+        }
+        float mean(int x,int y,int r,float fallback){
+            int l=Math.max(0,x-r),right=Math.min(width,x+r+1),top=Math.max(0,y-r)*stride,bottom=Math.min(height,y+r+1)*stride;
+            int a=bottom+right,b=bottom+l,c=top+right,d=top+l;
+            int n=count[a]-count[b]-count[c]+count[d];
+            return n<3?fallback:(lum[a]-lum[b]-lum[c]+lum[d])/(float)n;
+        }
+    }
+    // Caller supplies the halo for the selected style.
     int[] render(int[] src,int w,int h,int left,int top,int cw,int ch){
         int[] out=new int[cw*ch];
+        Local local=vividStyle&&clarity>0?new Local(src,w,h):null;
         for(int y=top,k=0;y<top+ch;y++)for(int x=left;x<left+cw;x++,k++){
             int i=y*w+x,p=src[i],alpha=p>>>24;
             if(alpha==0){out[k]=p;continue;}
@@ -105,6 +178,18 @@ public final class AutoRetouch {
             float mapped=low==255?tone[255]:tone[low]+(lum-low)*(tone[low+1]-tone[low]);
             float high=Math.max(rr,Math.max(gg,bb)),dark=Math.min(rr,Math.min(gg,bb));
             float sat=1+vibrance*.01f*clamp(1-(high-dark)/130,0,1);
+            if(vividStyle){
+                float span=high-dark;
+                float warm=(rr>gg&&gg>bb&&rr-bb>12&&rr-gg<1.65f*(gg-bb)+16)?.56f:1;
+                sat=1+vibrance*.01f*clamp(1-span/210f,0,1)*warm;
+                if(local!=null&&alpha>=192){
+                    float near=local.mean(x,y,2,l),far=local.mean(x,y,RADIUS,l);
+                    float texture=clamp(.45f*(l-near)+.68f*(near-far),-17,17);
+                    float safe=clamp((90-Math.abs(l-far))/60f,0,1);
+                    float gate=warm*clamp(Math.min(mapped,255-mapped)/32f,0,1);
+                    mapped=clamp(mapped+texture*clarity*.012f*safe*gate,0,255);
+                }
+            }
             // Limit saturation to the available gamut before rounding.
             if(high>lum)sat=Math.min(sat,(255-mapped)/(high-lum));
             if(lum>dark)sat=Math.min(sat,mapped/(lum-dark));
