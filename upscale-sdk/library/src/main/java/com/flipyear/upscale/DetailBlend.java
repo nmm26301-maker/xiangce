@@ -58,6 +58,14 @@ final class DetailBlend {
         boolean skip=mask!=null&&mask.skip(ox,oy,ow,oh);
         int[] neural;
         if(skip)neural=new int[ow*oh];
+        else if(o.model==Upscaler.Model.RETOUCH_AI){
+            // Request a margin of reconstructed pixels for filtering across tile boundaries.
+            int x0=Math.max(0,left-AiRetouch.MARGIN),y0=Math.max(0,top-AiRetouch.MARGIN);
+            int pw=Math.min(w,left+cw+AiRetouch.MARGIN)-x0,ph=Math.min(h,top+ch+AiRetouch.MARGIN)-y0;
+            int[] predicted=NativeBridge.infer(handle,src,w,h,x0,y0,pw,ph,scale,o.noiseSigma);
+            if(predicted==null||predicted.length!=pw*ph*scale*scale)throw new UpscaleException("AI retouch inference failed");
+            neural=AiRetouch.fuse(src,w,h,left,top,cw,ch,scale,o.plan,predicted,x0,y0,pw,ph);
+        }
         else if(o.model==Upscaler.Model.RETOUCH_FINE)
             neural=NaturalHd.render(src,w,h,left,top,cw,ch,scale,o.plan);
         else if(o.model==Upscaler.Model.RETOUCH_HD){

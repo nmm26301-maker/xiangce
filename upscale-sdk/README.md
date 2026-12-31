@@ -1,6 +1,24 @@
-# FlipYear Upscale Android SDK 1.20.0
+# FlipYear Upscale Android SDK 1.21.0
 
 独立的 Android AAR 图片超分辨率开发库。真实使用 Real-ESRGAN 模型，不调用任何付费接口，运行时不需要网络权限。可接入 FlipYear 或其他 Android 原生应用。
+
+## 1.21.0 全图 AI 精修
+
+FlipYear 2.17.7 单张和批量快捷修图默认使用 AI 精修。单张原图不超过 400 万像素时默认 2 倍，更大时默认原尺寸。批量快捷入口默认原尺寸。保留原来的自然档和重建档，旧任务仍可用原档位继续。以下历史章节中的默认值仅适用于相应版本。
+
+在后台线程中创建 SDK 和新的输出文件路径。参数支持 1、2、4 倍。每次从原片读取，保持默认强度 100 可获得完整处理结果。设为 0 可对照基础插值结果。
+
+```java
+try (Upscaler sdk = new Upscaler(context)) {
+    Upscaler.Options options = Upscaler.Options.aiRetouch(2).withStrength(100);
+    Upscaler.StreamResult result = sdk.enhanceToPngResumable(
+        context.getContentResolver(), source, output, cacheDir, options, null);
+}
+```
+
+新模式 RETOUCH_AI 使用本地 Real-ESRGAN general x4v3。原片直接送入模型，合成时按原始色调融合网络预测的纹理，并从原片补回方向一致的暗部细节。边缘使用重叠区域，分块边长 160，单边预留 42 个输入像素。默认优先尝试 Vulkan，初始化或推理失败时尝试 CPU。实际后端见 result.backend。若模型不可用会报告错误，不会自动改用插值冒充推理。
+
+它是通用照片模型，未接入专门的人脸生成器。模型可能推测错误的纹理，尤其是小字、睫毛和严重失焦区域。请保留原片，按 1:1 查看成片。希望降低处理时间时可选自然档 naturalHd，它不运行神经网络。旧版强调整体提亮的 hdRetouch 对应重建档。
 
 ## 1.20.0 自然精修
 

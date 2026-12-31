@@ -662,7 +662,7 @@ public final class AiSmoke extends Instrumentation {
             for(int n=0;n<500&&(Boolean)member(page,"busy");n++){Thread.sleep(60);waitForIdleSync();}
             String log=((android.widget.TextView)member(page,"log")).getText().toString();
             require(!(Boolean)member(page,"busy")&&!prefs.contains("aiQueueV1"),"batch incomplete "+log);
-            if(auto)require(log.contains("自然精修"),"auto batch "+log);
+            if(auto)require(log.contains("AI 精修"),"auto batch "+log);
             ContentResolver cr=c.getContentResolver();
             Uri table=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             int count=0;int[][] results=new int[3][];
@@ -886,6 +886,37 @@ public final class AiSmoke extends Instrumentation {
             require(!Arrays.equals(changed,pixels(patch.after)),"HD patch strength");
             patch.setStrength(100);require(Arrays.equals(changed,pixels(patch.after)),"HD patch reset");
         }
+        // A synthetic fixture reproducible outside Android. No private photos in the build.
+        Bitmap pattern=Bitmap.createBitmap(96,80,Bitmap.Config.ARGB_8888);
+        for(int j=0;j<80;j++)for(int i=0;i<96;i++){
+            int v=(i*3+j*2+((i+2*j)%13==0?35:0))%150;
+            pattern.setPixel(i,j,0xff000000|((v+88)<<16)|((v+48)<<8)|(v+30));
+        }
+        Upscaler.Options aiOpt=new Upscaler.Options(Upscaler.Model.RETOUCH_AI,Upscaler.Backend.CPU,2,160,4,64_000_000L);
+        Upscaler.Result fixture=sdk.enhance(pattern,aiOpt,null);
+        try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"ai-chart.png"))){
+            fixture.bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
+        }
+        fixture.bitmap.recycle();
+        Upscaler.Result detail4=sdk.enhance(pattern,Upscaler.Options.aiRetouch(4),null);
+        require(detail4.bitmap.getWidth()==384&&detail4.bitmap.getHeight()==320,"AI 4x");
+        detail4.bitmap.recycle();pattern.recycle();
+        Upscaler.Result reset=sdk.enhance(input,Upscaler.Options.gentle1x(),null);reset.bitmap.recycle();
+        modelCount=sdk.modelLoadCount();
+        long t0=android.os.SystemClock.elapsedRealtime();
+        Upscaler.Result ai=sdk.enhance(input,Upscaler.Options.aiRetouch(2),null);
+        long aiMs=android.os.SystemClock.elapsedRealtime()-t0;
+        require(ai.model==Upscaler.Model.RETOUCH_AI&&sdk.modelLoadCount()>modelCount,"AI model required");
+        int[] aiPixels=pixels(ai.bitmap);ai.bitmap.recycle();
+        int visible=0;
+        for(int k=0;k<aiPixels.length;k++)if(Math.abs((aiPixels[k]>>8&255)-(hdPixels[k]>>8&255))>=5)visible++;
+        require(visible>aiPixels.length/100,"AI output too close to fast path");
+        android.util.Log.i("FlipYearAiSmoke","AI_DETAIL_PASS delta>=5 on "+visible+"/"+aiPixels.length+" ms="+aiMs+" backend="+ai.backend);
+        try(Upscaler.Preview patch=sdk.preview(c.getContentResolver(),Uri.fromFile(src),.5f,.5f,Upscaler.Options.aiRetouch(2))){
+            int[] originalPatch=pixels(patch.after);patch.setStrength(0);
+            require(!Arrays.equals(originalPatch,pixels(patch.after)),"AI strength zero");patch.setStrength(100);
+            require(Arrays.equals(originalPatch,pixels(patch.after)),"AI strength reset");
+        }
         require(Arrays.equals(raw,pixels(input)),"HD input changed");
         input.recycle();
         Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
@@ -893,7 +924,7 @@ public final class AiSmoke extends Instrumentation {
         try{
             for(int i=0;i<2400&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
             Upscaler.StreamResult r=(Upscaler.StreamResult)member(page,"streamedResult");
-            require(r!=null&&r.model==Upscaler.Model.RETOUCH_FINE&&!r.adjustments.strongStyle&&r.width==w*2&&r.height==h*2,
+            require(r!=null&&r.model==Upscaler.Model.RETOUCH_AI&&!r.adjustments.strongStyle&&r.width==w*2&&r.height==h*2,
                 "auto start "+((android.widget.TextView)member(page,"status")).getText());
             Bitmap png=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
             int[] actual=pixels(png);long error=0;
@@ -901,7 +932,7 @@ public final class AiSmoke extends Instrumentation {
             for(int i=0;i<actual.length;i++){
                 int x=i%(2*w),y=i/(2*w);
                 if(actual[i]!=raw[(y/2)*w+x/2])quadrants[(y>=h?2:0)+(x>=w?1:0)]++;
-                for(int bit=0;bit<24;bit+=8)error+=Math.abs(((actual[i]>>>bit)&255)-((hdPixels[i]>>>bit)&255));
+                for(int bit=0;bit<24;bit+=8)error+=Math.abs(((actual[i]>>>bit)&255)-((aiPixels[i]>>>bit)&255));
             }
             require(error==0,"HD stream parity error "+error);
             for(int count:quadrants)require(count>actual.length/16,"untreated quadrant");
@@ -912,7 +943,7 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.6-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.7-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             long opened=android.os.SystemClock.elapsedRealtime();
@@ -930,7 +961,7 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
             require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
             Bitmap zoomScreen=getUiAutomation().takeScreenshot();
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.6-zoom.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.7-zoom.png"))){
                 zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{zoomScreen.recycle();}
             runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();
