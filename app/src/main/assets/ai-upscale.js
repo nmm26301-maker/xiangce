@@ -9,6 +9,10 @@
  button.type='button';button.className='secondary';button.id='enhanceOriginal';
  button.textContent='AI 高清化';button.hidden=true;
  actions.insertBefore(button,actions.firstChild);
+ const auto=document.createElement('button');
+ auto.type='button';auto.className='primary';auto.id='autoRetouchOriginal';
+ auto.textContent='自动修图';auto.hidden=true;
+ if(typeof AiUpscale.retouch==='function')actions.insertBefore(auto,button);
  const batch=document.createElement('button');
  batch.type='button';batch.className='secondary';batch.id='enhanceBatch';batch.textContent='批量高清化';batch.hidden=true;
  if(typeof AiUpscale.openBatch==='function')actions.insertBefore(batch,button.nextSibling);
@@ -32,18 +36,22 @@
  function refresh(){
   const p=photoSet[photoAt];
   button.hidden=!p||isVideo(p)||!originalReference(p);
+  auto.hidden=button.hidden||typeof AiUpscale.retouch!=="function";
   batch.hidden=!p||typeof AiUpscale.openBatch!=="function";
  }
  const previous=updatePhotoViewer;
  updatePhotoViewer=function(){previous.apply(this,arguments);refresh();};
- button.onclick=()=>{
+ button.onclick=()=>openEditor(false);
+ auto.onclick=()=>openEditor(true);
+ function openEditor(retouch){
   const p=photoSet[photoAt],id=originalReference(p);
   if(!id||isVideo(p))return;
   const b=originalBook(p);
   let target=b?.id||'';
   if(target==='daily')target=validPhotoDate(p.date)?'day:'+p.date:'';
   if(b&&b.id!=='daily'&&b.pages.length>=ALBUM_PAGE_LIMIT)target='';
-  try{AiUpscale.open(id,target,p.date||'',p.filename||'FlipYear',p.originalSha256||'',p.originalBytes||0);}
+  try{if(retouch)AiUpscale.retouch(id,target,p.date||'',p.filename||'FlipYear',p.originalSha256||'',p.originalBytes||0);
+      else AiUpscale.open(id,target,p.date||'',p.filename||'FlipYear',p.originalSha256||'',p.originalBytes||0);}
   catch{showToast('无法打开 AI 高清化，请检查设备支持情况。',true);}
  };
  refresh();

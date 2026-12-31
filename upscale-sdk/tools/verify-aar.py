@@ -34,6 +34,7 @@ with zipfile.ZipFile(p) as z:
                 align=struct.unpack_from("<Q" if is64 else "<I",data,pos+(48 if is64 else 28))[0]
                 assert align>=16384, f"{n} PT_LOAD alignment {align}"
     with zipfile.ZipFile(io.BytesIO(z.read("classes.jar"))) as c:
+        assert "com/flipyear/upscale/AutoRetouch.class" in c.namelist()
         assert "com/flipyear/upscale/Upscaler.class" in c.namelist()
         assert "com/flipyear/upscale/SelectionPreset.class" in c.namelist()
         assert "com/flipyear/upscale/RegionMatcher.class" in c.namelist()

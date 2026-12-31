@@ -41,7 +41,7 @@ final class DetailBlend {
                         Upscaler.Options o,Selection.Mask mask,int ox,int oy,int[] baseline)throws UpscaleException{
         int scale=o.scale,ow=cw*scale,oh=ch*scale;
         boolean skip=mask!=null&&mask.skip(ox,oy,ow,oh);
-        int[] neural=skip?new int[ow*oh]:NativeBridge.infer(handle,src,w,h,left,top,cw,ch,scale,o.noiseSigma);
+        int[] neural=skip?new int[ow*oh]:o.plan!=null?o.plan.render(src,w,h,left,top,cw,ch):NativeBridge.infer(handle,src,w,h,left,top,cw,ch,scale,o.noiseSigma);
         if(neural==null||neural.length!=ow*oh)throw new UpscaleException("Tile inference failed");
         if(mask==null&&o.strength==100&&baseline==null)return neural;
         for(int y=0,i=0;y<oh;y++)for(int x=0;x<ow;x++,i++){

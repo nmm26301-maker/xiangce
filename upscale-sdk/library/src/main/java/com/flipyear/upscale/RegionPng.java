@@ -35,7 +35,7 @@ final class RegionPng {
                 if(w<=0||h<=0||owLong>32768||ohLong>32768||owLong*ohLong>o.maxOutputPixels)
                     throw new UpscaleException("Output exceeds pixel limit; select a lower scale");
                 int ow=(int)owLong,oh=(int)ohLong;
-                int tile=(backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
+                int tile=(o.plan!=null?o.tileSize:backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
                 final int stripHeight=Math.max(2,Math.min(tile,(8*1024*1024/(ow*o.scale*4))&~1));
                 int total=((w+tile-1)/tile)*((h+stripHeight-1)/stripHeight),done=0,reused=0;
                 try(StripJournal journal=StripJournal.open(cacheDirectory,resolver,source,o,backend,w,h,orientation,tile,stripHeight,check)){
@@ -103,7 +103,7 @@ final class RegionPng {
             Bitmap a=null,b=null;boolean success=false;
             try{
                 int rw=d.getWidth(),rh=d.getHeight(),w=orientation>=5?rh:rw,h=orientation>=5?rw:rh;
-                int tile=(backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
+                int tile=(o.plan!=null?o.tileSize:backend==Upscaler.Backend.CPU?Math.min(o.tileSize,64):o.tileSize)&~1;
                 int cw=Math.min(w,tile),ch=Math.min(h,tile);
                 int x=Math.max(0,Math.min(w-cw,Math.round(fx*w-cw*.5f)));
                 int y=Math.max(0,Math.min(h-ch,Math.round(fy*h-ch*.5f)));

@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import com.flipyear.upscale.Upscaler;
+import com.flipyear.upscale.AutoRetouch;
 import com.flipyear.upscale.Selection;
 import java.io.*;
 import java.text.SimpleDateFormat;
@@ -29,6 +30,36 @@ import java.util.concurrent.Executors;
 /** Local AI photo editor. Never writes to the input URI. */
 public final class AiUpscaleActivity extends Activity {
     static final int REQUEST=222;
+    static final String AUTO="autoRetouch";
+    private Button quick,quickSave;
+    private TextView report,headingTitle;
+    private boolean split;
+    private boolean autoMode(){return selectedModel()==Upscaler.Model.AUTO_RETOUCH;}
+    private AutoRetouch plan(){return streamedResult!=null?streamedResult.adjustments:result!=null?result.adjustments:null;}
+    static String adjustments(AutoRetouch p){
+        if(p==null)return "";
+        java.util.List<String> edits=new java.util.ArrayList<>();
+        if(p.exposure>0)edits.add("提亮");else if(p.exposure<0)edits.add("降低曝光");
+        if(p.shadows>0)edits.add("提亮暗部");
+        if(p.highlights>0)edits.add("压低高光");
+        if(p.adjustsColor())edits.add("校正偏色");
+        if(p.contrast>0)edits.add("调整对比");
+        if(p.vibrance>0)edits.add("自然增色");
+        if(p.denoise>0)edits.add("降噪");
+        if(p.clarity>0)edits.add("细节增强");
+        return edits.isEmpty()?"保留原有色调":android.text.TextUtils.join(" · ",edits);
+    }
+    private void autoStart(){
+        if(!loaded||working||saving)return;
+        model.setSelection(7);scale.setSelection(0);backend.setSelection(1);sourceMode.setSelection(2);
+        updateEstimate();process();
+    }
+    private Button action(String name,boolean primary){
+        Button v=button(name);v.setTextSize(14);v.setMinWidth(0);v.setMinimumWidth(0);v.setPadding(0,0,0,0);
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(11));bg.setColor(primary?0xff22634d:0xffe1ebe3);
+        v.setTextColor(primary?0xffffffff:0xff20543f);v.setBackground(bg);v.setStateListAnimator(null);v.setElevation(0);return v;
+    }
     static final String SOURCE="source", BOOK="book", DATE="date", NAME="name", HASH="hash", BYTES="bytes", TOKEN="token";
     private static final int EXPORT=323;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->new Thread(r,"FlipYear-AI"));
@@ -96,7 +127,7 @@ public final class AiUpscaleActivity extends Activity {
         }
         updateEstimate();status.setText("参数已恢复。点开始高清化，自动检查可复用的区块。");
     }
-    private ImageView image;
+    private RetouchView image;
     private ProgressBar progress;
     private Bitmap beforePreview, afterPreview;
     private Upscaler.Result result;
@@ -139,14 +170,31 @@ public final class AiUpscaleActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(18),dp(12),dp(18),dp(22));root.setBackgroundColor(0xfff7f5ef);
         LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
         Button back=button("返回");back.setOnClickListener(v->onBackPressed());heading.addView(back,new LinearLayout.LayoutParams(dp(66),dp(48)));
-        TextView title=text("AI 图片高清化",22);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(dp(8),0,0,0);heading.addView(title);
+        TextView title=text("AI 图片高清化",22);headingTitle=title;title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(dp(8),0,0,0);heading.addView(title);
         root.addView(heading);
         TextView note=text("本地处理 · 无需会员 · 原片不会被替换",13);root.addView(note);
         dimensions=text("正在读取尺寸…",14);dimensions.setPadding(0,dp(10),0,dp(8));root.addView(dimensions);
         previewLabel=text("原图预览",14);root.addView(previewLabel);
-        image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffe7e7e0);
+        image=new RetouchView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffe7e7e0);
         root.addView(image,new LinearLayout.LayoutParams(-1,dp(285)));
-        compare=button("查看高清图");compare.setEnabled(false);compare.setOnClickListener(v->{if(afterPreview==null)return;showingResult=!showingResult;refreshPreview();});root.addView(compare);
+        report=text("",14);report.setTextColor(0xff23634d);report.setPadding(0,dp(7),0,dp(7));
+        report.setVisibility(View.GONE);root.addView(report);
+        LinearLayout fast=new LinearLayout(this);root.addView(fast);
+        quick=action("自动修图",true);quick.setEnabled(false);quick.setOnClickListener(v->{if(working)requestStop();else autoStart();});
+        fast.addView(quick,new LinearLayout.LayoutParams(0,dp(46),1));
+        compare=action("查看原图",false);compare.setEnabled(false);compare.setOnClickListener(v->{
+            if(afterPreview==null)return;
+            if(plan()!=null){
+                if(split){split=false;showingResult=true;}
+                else if(showingResult)showingResult=false;
+                else{split=true;showingResult=true;}
+            }else showingResult=!showingResult;
+            refreshPreview();
+        });
+        LinearLayout.LayoutParams side=new LinearLayout.LayoutParams(0,dp(46),1);side.leftMargin=dp(6);
+        fast.addView(compare,side);
+        quickSave=action("保存副本",true);quickSave.setVisibility(View.GONE);quickSave.setOnClickListener(v->saveToPhone());
+        fast.addView(quickSave,new LinearLayout.LayoutParams(side));
         detail=button("局部放大对比");detail.setEnabled(false);detail.setOnClickListener(v->{
             if(!hasResult()||working||saving)return;
             Bitmap out=result==null?null:result.bitmap;
@@ -159,12 +207,12 @@ public final class AiUpscaleActivity extends Activity {
         });
         root.addView(editArea);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
-        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征"});
+        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 自然光色与细节"});
         strength=new StrengthControl(this,100,value->{
             if(hasResult()&&!working&&!saving){
                 boolean matches=value==resultStrength&&sameArea();
                 status.setText(matches?"当前高清图强度 "+value+"%，可以另存。":"选区或强度已变更，请重新处理后再保存。");
-                saveAlbum.setEnabled(matches&&!target.isEmpty());savePhone.setEnabled(matches);
+                saveAlbum.setEnabled(matches&&!target.isEmpty());savePhone.setEnabled(matches);updateControls();
             }
         });
         strength.allow(false);root.addView(strength);
@@ -215,7 +263,7 @@ public final class AiUpscaleActivity extends Activity {
                 final int w=swap?bounds.outHeight:bounds.outWidth,h=swap?bounds.outWidth:bounds.outHeight;
                 preview=PhotoDecoder.decode(getContentResolver(),source,1000);
                 final Bitmap ready=preview;preview=null;
-                runOnUiThread(()->{if(destroyed){ready.recycle();return;}width=w;height=h;beforePreview=ready;loaded=true;status.setText("可以开始处理。");refreshPreview();updateEstimate();updateControls();});
+                runOnUiThread(()->{if(destroyed){ready.recycle();return;}width=w;height=h;beforePreview=ready;loaded=true;status.setText("可以开始处理。");refreshPreview();updateEstimate();updateControls();if(getIntent().getBooleanExtra(AUTO,false))autoStart();});
             } catch(Exception | OutOfMemoryError e){runOnUiThread(()->{if(!destroyed)status.setText("无法读取原照片："+message(e));});}
             finally{if(preview!=null)preview.recycle();}
         });
@@ -230,7 +278,7 @@ public final class AiUpscaleActivity extends Activity {
         try(InputStream in=getContentResolver().openInputStream(source)){return new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);}
         catch(Exception e){return ExifInterface.ORIENTATION_NORMAL;}
     }
-    private int selectedScale(){if(selectedModel()==Upscaler.Model.DENOISE)return 1;int i=scale==null?0:scale.getSelectedItemPosition();return i==2?4:i==1?2:1;}
+    private int selectedScale(){if(autoMode()||selectedModel()==Upscaler.Model.DENOISE)return 1;int i=scale==null?0:scale.getSelectedItemPosition();return i==2?4:i==1?2:1;}
     private boolean streaming(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==2;}
     private boolean hasResult(){return result!=null||streamedResult!=null;}
     private boolean adapted(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==1;}
@@ -238,8 +286,11 @@ public final class AiUpscaleActivity extends Activity {
         if(model!=null&&noiseField!=null&&scale!=null){
             boolean denoise=selectedModel()==Upscaler.Model.DENOISE;
             noiseField.setVisibility(denoise?View.VISIBLE:View.GONE);
-            if(denoise&&scale.getSelectedItemPosition()!=0)scale.setSelection(0);
-            scale.setEnabled(loaded&&!working&&!saving&&!denoise);
+            if((denoise||autoMode())&&scale.getSelectedItemPosition()!=0)scale.setSelection(0);
+            scale.setEnabled(loaded&&!working&&!saving&&!denoise&&!autoMode());
+            if(autoMode()&&backend!=null&&backend.getSelectedItemPosition()!=1)backend.setSelection(1);
+            if(backend!=null)backend.setEnabled(loaded&&!working&&!saving&&!autoMode());
+            headingTitle.setText(autoMode()?"自动修图":"AI 图片高清化");
         }
         if(!loaded||dimensions==null||scale==null||sourceMode==null)return;
         int factor=selectedScale();double ratio=adapted()?Math.min(1d,1600d/Math.max(width,height)):1d;
@@ -283,6 +334,7 @@ public final class AiUpscaleActivity extends Activity {
             case 4:return Upscaler.Model.DENOISE;
             case 5:return Upscaler.Model.PORTRAIT;
             case 6:return Upscaler.Model.AUTO_SELECT;
+            case 7:return Upscaler.Model.AUTO_RETOUCH;
             default:return Upscaler.Model.FAST_PHOTO;
         }
     }
@@ -290,7 +342,7 @@ public final class AiUpscaleActivity extends Activity {
         switch(m){
             case FAST_PHOTO:return "快速照片";case GENTLE_PHOTO:return "柔和修复";
             case ANIME:return "动漫插画";case DENOISE:return "独立降噪";case PORTRAIT:return "人像细节";
-            case PHOTO:return "精细照片";default:return "自动选择";
+            case AUTO_RETOUCH:return "自动修图";case PHOTO:return "精细照片";default:return "自动选择";
         }
     }
     private void trial(){
@@ -329,7 +381,7 @@ public final class AiUpscaleActivity extends Activity {
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
                             if(destroyed||!working)return;
-                            progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
+                            progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));if(selected==Upscaler.Model.AUTO_RETOUCH)report.setText("自动修图中 · "+(100L*done/total)+"%");
                             status.setText((actual==Upscaler.Backend.VULKAN?"GPU":"CPU")+" 正在处理 "+done+" / "+total+" 个区块");
                         });
                     });
@@ -339,7 +391,7 @@ public final class AiUpscaleActivity extends Activity {
                 final Upscaler.Result ready=enhanced;final Bitmap visual=preview;enhanced=null;preview=null;
                 runOnUiThread(()->{
                     if(destroyed||cancel){if(visual!=ready.bitmap)visual.recycle();ready.bitmap.recycle();if(!destroyed)finishWork("已停止，原片未改变。");return;}
-                    result=ready;afterPreview=visual;showingResult=true;refreshPreview();
+                    result=ready;afterPreview=visual;split=ready.adjustments!=null;showingResult=true;refreshPreview();
                     finishWork("处理完成 · 强度 "+amount+"% · "+modelName(ready.model)+" · "+ready.bitmap.getWidth()+" × "+ready.bitmap.getHeight()+" · "+(ready.backend==Upscaler.Backend.VULKAN?"GPU":"CPU")+(ready.model==Upscaler.Model.PORTRAIT?" · 局部增强 "+ready.facesEnhanced+" 张人脸":"") +"。请确认画面后另存。");
                 });
             }catch(CancellationException e){runOnUiThread(()->{if(!destroyed)finishWork("已停止，原片未改变。");});}
@@ -357,7 +409,7 @@ public final class AiUpscaleActivity extends Activity {
                     r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,96,4,64_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
                         if(done==0||done==total||done%4==0)runOnUiThread(()->{
-                            if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));
+                            if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));if(selected==Upscaler.Model.AUTO_RETOUCH)report.setText("自动修图中 · "+(100L*done/total)+"%");
                             status.setText("原像素分块 "+done+" / "+total+" · "+actual);
                         });
                     });
@@ -371,7 +423,7 @@ public final class AiUpscaleActivity extends Activity {
                 final File ready=file;final Bitmap pv=visual;file=null;visual=null;
                 runOnUiThread(()->{
                     if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止。用相同参数重试可复用缓存中完整的区块行。");return;}
-                    streamedFile=ready;streamedResult=r;afterPreview=pv;showingResult=true;refreshPreview();
+                    streamedFile=ready;streamedResult=r;afterPreview=pv;split=r.adjustments!=null;showingResult=true;refreshPreview();
                     last.edit().clear().apply();
                     finishWork("原像素分块完成 · 强度 "+amount+"%"+(r.reusedTiles>0?" · 已复用 "+r.reusedTiles+" 个区块":"")+" · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
                 });
@@ -384,7 +436,7 @@ public final class AiUpscaleActivity extends Activity {
         float ratio=Math.min(1f,1000f/Math.max(input.getWidth(),input.getHeight()));
         return ratio==1f?input:Bitmap.createScaledBitmap(input,Math.max(1,Math.round(input.getWidth()*ratio)),Math.max(1,Math.round(input.getHeight()*ratio)),true);
     }
-    private void requestStop(){cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，当前区块结束后生效…");}
+    private void requestStop(){cancel=true;quick.setEnabled(false);Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，当前区块结束后生效…");}
     private void finishWork(String msg){working=false;progress.setVisibility(View.GONE);status.setText(msg);updateControls();}
     private static String message(Throwable e){String s=e.getMessage();return s==null?e.getClass().getSimpleName():s;}
     private void updateControls(){
@@ -393,16 +445,24 @@ public final class AiUpscaleActivity extends Activity {
         String[] partial=idle?resumeDir().list():null;
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
         editArea.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
-        trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE);noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle);
+        trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE&&!autoMode());noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle&&!autoMode());
+        quick.setText(working?"停止":plan()!=null?"重新修图":"自动修图");quick.setEnabled(idle||(working&&!cancel));
+        quickSave.setVisibility(plan()!=null?View.VISIBLE:View.GONE);quickSave.setEnabled(idle&&current&&hasResult());quickSave.setAlpha(quickSave.isEnabled()?1:.45f);
+        report.setVisibility((working&&autoMode())||plan()!=null||(getIntent().getBooleanExtra(AUTO,false)&&!working&&!hasResult())?View.VISIBLE:View.GONE);
+        if(working&&autoMode())report.setText(cancel?"正在停止…":"正在分析明暗、色彩和噪点…");
+        else if(saving)report.setText("正在另存副本…");
+        else if(plan()!=null)report.setText(!current?"选区或强度已变化，请重新修图":resultStrength==0?"强度为 0，保留原图":adjustments(plan()));
+        else report.setText(status.getText());
         detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&current&&hasResult());
     }
     private void refreshPreview(){
+        image.showSplit(split?beforePreview:null,split?afterPreview:null);
         image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);
-        previewLabel.setText(showingResult&&afterPreview!=null?"高清图预览":"原图预览");
-        compare.setText(showingResult?"查看原图":"查看高清图");
+        previewLabel.setText(split?"左右拖动对比":showingResult&&afterPreview!=null?(plan()!=null?"修图效果":"高清图预览"):"原图预览");
+        compare.setText(split?"查看效果":showingResult?"查看原图":plan()!=null?"滑动对比":"查看高清图");
     }
     private void clearResult(){
-        image.setImageBitmap(beforePreview);showingResult=false;
+        split=false;image.showSplit(null,null);image.setImageBitmap(beforePreview);showingResult=false;
         if(afterPreview!=null&&(result==null||afterPreview!=result.bitmap))afterPreview.recycle();afterPreview=null;
         if(result!=null)result.bitmap.recycle();result=null;
         if(streamedFile!=null)streamedFile.delete();streamedFile=null;streamedResult=null;refreshPreview();
@@ -412,7 +472,7 @@ public final class AiUpscaleActivity extends Activity {
         String stem=name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_");
         int dot=stem.lastIndexOf('.');if(dot>0)stem=stem.substring(0,dot);
         if(stem.length()>80)stem=stem.substring(0,80);
-        return (stem.isEmpty()?"FlipYear":stem)+"_AI_"+(result!=null?result.scale:streamedResult.scale)+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+".png";
+        return (stem.isEmpty()?"FlipYear":stem)+(plan()!=null?"_Retouch_":"_AI_")+(result!=null?result.scale:streamedResult.scale)+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+".png";
     }
     static File staged(Activity owner,String token) throws IOException{
         if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))throw new IOException("高清副本编号无效");
@@ -490,7 +550,7 @@ public final class AiUpscaleActivity extends Activity {
         }
         try(InputStream in=getContentResolver().openInputStream(dest)){OriginalBytes.transfer(in,null,AlbumArchive.MAX_VIDEO).require(identity.size,identity.checksum);}
     }
-    private void savedPhone(String value){if(destroyed)return;saving=false;status.setText(value);updateControls();}
+    private void savedPhone(String value){if(destroyed)return;saving=false;status.setText(value);updateControls();if(plan()!=null)report.setText(value);}
     @Override protected void onActivityResult(int code,int resultCode,Intent data){
         super.onActivityResult(code,resultCode,data);
         if(code!=EXPORT)return;

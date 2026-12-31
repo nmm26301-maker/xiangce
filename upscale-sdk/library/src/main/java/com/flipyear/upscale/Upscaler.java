@@ -21,7 +21,7 @@ public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
         FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
-        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT("");
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH("");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -33,6 +33,7 @@ public final class Upscaler implements AutoCloseable {
         public final Backend backend;
         public final int scale, tileSize, threads, noiseSigma, strength;
         public final long maxOutputPixels;
+        final AutoRetouch plan;
         /** First selection, or null when processing the full image. */
         public final Selection selection;
         public final java.util.List<Selection> selections;
@@ -43,6 +44,11 @@ public final class Upscaler implements AutoCloseable {
             this(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,100,java.util.Collections.emptyList());
         }
         private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,java.util.List<Selection> areas) {
+            this(model,backend,scale,tileSize,threads,maxOutputPixels,noiseSigma,strength,areas,null);
+        }
+        private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,java.util.List<Selection> areas,AutoRetouch plan) {
+            this.plan=plan;
+            if(model==Model.AUTO_RETOUCH&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
             this.selections=areas;
             this.selection=areas.isEmpty()?null:areas.get(0);
             this.strength=DetailBlend.checked(strength);
@@ -56,6 +62,11 @@ public final class Upscaler implements AutoCloseable {
             if (model == Model.DENOISE && scale != 1) throw new IllegalArgumentException("FFDNet requires scale 1");
             this.noiseSigma = noiseSigma;
             this.scale = scale; this.tileSize = tileSize; this.threads = threads; this.maxOutputPixels = maxOutputPixels;
+        }
+        /** Same-size local retouch, with fresh measurements for each input. */
+        public static Options autoRetouch(){return new Options(Model.AUTO_RETOUCH,Backend.CPU,1,160,1,64_000_000L);}
+        private Options measured(AutoRetouch plan){
+            return new Options(model,Backend.CPU,1,tileSize,threads,maxOutputPixels,noiseSigma,strength,selections,plan);
         }
         public static Options automatic(int scale) {return new Options(Model.AUTO_SELECT,Backend.AUTO,scale,96,4,32_000_000L);}
         /** Percentage of neural colour in the result. The default, 100, preserves the unblended output. */
@@ -85,9 +96,10 @@ public final class Upscaler implements AutoCloseable {
         public final Bitmap bitmap;
         public final Backend backend;
         public final Model model;
+        public final AutoRetouch adjustments;
         public final int scale, facesEnhanced;
         Result(Bitmap bitmap, Backend backend, Options options, int facesEnhanced) {
-            this.facesEnhanced = facesEnhanced;
+            this.facesEnhanced = facesEnhanced;adjustments=options.plan;
             this.bitmap = bitmap; this.backend = backend; model = options.model; scale = options.scale;
         }
         /** PNG lossless encoding; does not close the caller's stream. */
@@ -107,6 +119,7 @@ public final class Upscaler implements AutoCloseable {
     /** Number of native model loads in this SDK instance, for profiling. */
     public int modelLoadCount() { synchronized(NATIVE_LOCK) {return modelLoads;} }
     private long acquire(Options options, Backend backend) throws UpscaleException {
+        if(options.plan!=null)return 0L;
         if(cachedHandle!=0 && options.model.asset.equals(cachedModel) && backend==cachedBackend && options.threads==cachedThreads)return cachedHandle;
         releaseNative();
         long handle=NativeBridge.open(assets,options.model.asset,backend==Backend.VULKAN,options.threads);
@@ -156,6 +169,7 @@ public final class Upscaler implements AutoCloseable {
         if(!(x>=0&&x<=1&&y>=0&&y<=1))throw new IllegalArgumentException("Preview coordinates must be 0..1");
         if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires full-frame detection");
         checkCancellation();
+        if(options.model==Model.AUTO_RETOUCH)options=options.measured(measure(resolver,source));
         if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(resolver,source,options.scale));
         synchronized(NATIVE_LOCK){
             checkCancellation();
@@ -179,7 +193,8 @@ public final class Upscaler implements AutoCloseable {
         public final Model model;
         /** Tiles restored from complete, validated strips, excluding newly inferred tiles. */
         public final int reusedTiles;
-        StreamResult(int w,int h,Options o,Backend b,int reused){reusedTiles=reused;width=w;height=h;scale=o.scale;model=o.model;backend=b;}
+        public final AutoRetouch adjustments;
+        StreamResult(int w,int h,Options o,Backend b,int reused){adjustments=o.plan;reusedTiles=reused;width=w;height=h;scale=o.scale;model=o.model;backend=b;}
     }
     /** Region-decode the original, stream a new PNG to a new local file. No full-size bitmap.
      *  File must not exist; failed/cancelled export deletes the temporary output. Portrait uses enhance().
@@ -206,6 +221,7 @@ public final class Upscaler implements AutoCloseable {
         if(options.model==Model.PORTRAIT)throw new IllegalArgumentException("Portrait mode requires a full bitmap");
         if(output.exists())throw new IOException("Destination already exists");
         checkCancellation();
+        if(options.model==Model.AUTO_RETOUCH)options=options.measured(measure(resolver,source));
         if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(resolver,source,options.scale));
         synchronized(NATIVE_LOCK){
             checkCancellation();
@@ -258,6 +274,7 @@ public final class Upscaler implements AutoCloseable {
                 if (input == null) throw new UpscaleException("Cannot read hardware bitmap");
             }
             checkCancellation();
+            if(options.model==Model.AUTO_RETOUCH)options=options.measured(measure(input));
             if(options.model==Model.AUTO_SELECT)options=options.resolve(PhotoAdvisor.suggest(input,options.scale));
             synchronized (NATIVE_LOCK) {
                 checkCancellation();
@@ -280,7 +297,7 @@ public final class Upscaler implements AutoCloseable {
     }
     private Result run(Bitmap input, Options options, Backend backend, Progress progress) throws UpscaleException {
         final int w = input.getWidth(), h = input.getHeight(), scale = options.scale;
-        final int tile = (backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize) & ~1;
+        final int tile = (options.plan!=null?options.tileSize:backend == Backend.CPU ? Math.min(options.tileSize, 64) : options.tileSize) & ~1;
         final int padding = padding(options.model);
         final Selection.Mask mask=Selection.mask(options.selections,w*scale,h*scale);
         final int columns = (w+tile-1)/tile, rows = (h+tile-1)/tile, total = columns*rows;
@@ -315,7 +332,35 @@ public final class Upscaler implements AutoCloseable {
             if (!success) {releaseNative();if(output!=null)output.recycle();}
         }
     }
-    static int padding(Model model){return model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
+    private AutoRetouch measure(ContentResolver resolver,Uri uri)throws IOException{
+        android.graphics.BitmapFactory.Options opt=new android.graphics.BitmapFactory.Options();
+        opt.inJustDecodeBounds=true;opt.inScaled=false;
+        try(java.io.InputStream in=resolver.openInputStream(uri)){
+            android.graphics.BitmapFactory.decodeStream(in,null,opt);
+        }
+        if(opt.outWidth<1||opt.outHeight<1)throw new IOException("Cannot analyze input");
+        opt.inSampleSize=1;
+        while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>768)opt.inSampleSize*=2;
+        opt.inJustDecodeBounds=false;opt.inPreferredConfig=Bitmap.Config.ARGB_8888;
+        checkCancellation();
+        try(java.io.InputStream in=resolver.openInputStream(uri)){
+            Bitmap b=android.graphics.BitmapFactory.decodeStream(in,null,opt);
+            if(b==null)throw new IOException("Cannot analyze photo");
+            try{return measure(b);}finally{b.recycle();}
+        }
+    }
+    private AutoRetouch measure(Bitmap input){
+        checkCancellation();
+        int w=input.getWidth(),h=input.getHeight();
+        float ratio=Math.min(1,768f/Math.max(w,h));
+        Bitmap sample=ratio==1?input:Bitmap.createScaledBitmap(input,Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)),true);
+        try{
+            w=sample.getWidth();h=sample.getHeight();
+            int[] pixels=new int[w*h];sample.getPixels(pixels,0,w,0,0,w,h);
+            return AutoRetouch.analyze(pixels,w,h);
+        }finally{if(sample!=input)sample.recycle();}
+    }
+    static int padding(Model model){return model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
     private void checkCancellation() {
         if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
     }

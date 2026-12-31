@@ -45,7 +45,7 @@ public final class AiBatchActivity extends Activity {
     private final ArrayList<Item> items=new ArrayList<>();
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->new Thread(r,"FlipYear-AI-Batch"));
     private LinearLayout list;private TextView status,count,log;private Spinner mode,scale,noise,backend;
-    private Button pick,all,start,stop;private ProgressBar overall,photo;
+    private Button autoBatch,pick,all,start,stop;private ProgressBar overall,photo;
     private volatile boolean stopped,destroyed;private volatile Thread running;
     private boolean busy;private Uri tree;
     private static final class Item {
@@ -122,14 +122,21 @@ public final class AiBatchActivity extends Activity {
             return false;
         });root.addView(photos,new LinearLayout.LayoutParams(-1,dp(208)));
         destination=spinner(root,"保存到",targets.toArray(new String[0]));
-        mode=spinner(root,"处理类型","快速照片","柔和修复","精细照片","动漫插画","独立降噪","自动选择 · 逐张分析");
+        autoBatch=regionButton("自动修图并另存所选照片",true);
+        root.addView(autoBatch,new LinearLayout.LayoutParams(-1,dp(48)));
+        autoBatch.setOnClickListener(v->{
+            if(!busy&&!loadingArea&&selectedCount()>0){
+                mode.setSelection(6);scale.setSelection(0);backend.setSelection(1);begin();
+            }
+        });
+        mode=spinner(root,"处理类型","快速照片","柔和修复","精细照片","动漫插画","独立降噪","自动选择 · 逐张分析","自动修图 · 逐张调光校色");
         strength=new StrengthControl(this,100,null);root.addView(strength);
         root.addView(text("本批统一使用此强度。向左保留更多原片纹理。",13));
         scale=spinner(root,"输出尺寸","1 倍","2 倍","4 倍");scale.setSelection(0);
         noise=spinner(root,"降噪强度（独立降噪有效）","轻微 10","适中 25","较强 50","强 75");noise.setSelection(1);
         backend=spinner(root,"推理方式","自动 GPU 优先","CPU 兼容模式");
         mode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(i==4)scale.setSelection(0);scale.setEnabled(!busy&&i!=4);noise.setEnabled(!busy&&i==4);}
+            public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(i==4||i==6)scale.setSelection(0);if(i==6)backend.setSelection(1);backend.setEnabled(!busy&&i!=6);scale.setEnabled(!busy&&i!=4&&i!=6);noise.setEnabled(!busy&&i==4);}
             public void onNothingSelected(AdapterView<?> p){}
         });
         status=text("请选择待处理照片。",14);root.addView(status);
@@ -299,7 +306,7 @@ public final class AiBatchActivity extends Activity {
         resume.setEnabled(!loadingArea);forget.setEnabled(!loadingArea);
         pick.setEnabled(!busy&&!loadingArea);all.setEnabled(!busy&&!loadingArea&&!items.isEmpty());all.setText(selectedCount()>0?"取消全选":"选择前 50 张");
         pause.setEnabled(busy&&!stopped);pause.setText(paused?"继续":"暂停");
-        strength.allow(!busy);destination.setEnabled(!busy);start.setEnabled(!busy&&!loadingArea&&selectedCount()>0);stop.setEnabled(busy&&!stopped);mode.setEnabled(!busy);scale.setEnabled(!busy&&mode.getSelectedItemPosition()!=4);noise.setEnabled(!busy&&mode.getSelectedItemPosition()==4);backend.setEnabled(!busy);
+        strength.allow(!busy);destination.setEnabled(!busy);start.setEnabled(!busy&&!loadingArea&&selectedCount()>0);autoBatch.setEnabled(start.isEnabled());autoBatch.setAlpha(start.isEnabled()?1f:.45f);stop.setEnabled(busy&&!stopped);mode.setEnabled(!busy);scale.setEnabled(!busy&&mode.getSelectedItemPosition()!=4&&mode.getSelectedItemPosition()!=6);noise.setEnabled(!busy&&mode.getSelectedItemPosition()==4);backend.setEnabled(!busy&&mode.getSelectedItemPosition()!=6);
     }
     private void pick(){
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -345,7 +352,7 @@ public final class AiBatchActivity extends Activity {
         }
         if(recovered.isEmpty()){status.setText("任务记录不可用，请重新选择照片。");return;}
         clearUndo();items.clear();items.addAll(recovered);destination.setSelection(pos);
-        mode.setSelection(Math.max(0,Math.min(5,job.optInt("mode"))));
+        mode.setSelection(Math.max(0,Math.min(6,job.optInt("mode"))));
         scale.setSelection(Math.max(0,Math.min(2,job.optInt("scale"))));
         strength.value(job.optInt("strength",100));
         noise.setSelection(Math.max(0,Math.min(3,job.optInt("noise",1))));
@@ -382,8 +389,8 @@ public final class AiBatchActivity extends Activity {
         if(selectedCount()>rooms.get(position)){status.setText("相册只剩 "+rooms.get(position)+" 页，请减少勾选或更换保存位置。");return;}
         if(!album&&Build.VERSION.SDK_INT<29&&tree==null){try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION),TREE);}catch(Exception e){status.setText("请使用支持文件夹选择的系统");}return;}
         final ArrayList<Item> selected=new ArrayList<>();for(Item item:items)if(item.selected&&selected.size()<LIMIT)selected.add(item);
-        final Upscaler.Model selectedModel=new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.GENTLE_PHOTO,Upscaler.Model.PHOTO,Upscaler.Model.ANIME,Upscaler.Model.DENOISE,Upscaler.Model.AUTO_SELECT}[mode.getSelectedItemPosition()];
-        final int factor=selectedModel==Upscaler.Model.DENOISE?1:new int[]{1,2,4}[scale.getSelectedItemPosition()];
+        final Upscaler.Model selectedModel=new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.GENTLE_PHOTO,Upscaler.Model.PHOTO,Upscaler.Model.ANIME,Upscaler.Model.DENOISE,Upscaler.Model.AUTO_SELECT,Upscaler.Model.AUTO_RETOUCH}[mode.getSelectedItemPosition()];
+        final int factor=(selectedModel==Upscaler.Model.DENOISE||selectedModel==Upscaler.Model.AUTO_RETOUCH)?1:new int[]{1,2,4}[scale.getSelectedItemPosition()];
         final int sigma=selectedModel==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[noise.getSelectedItemPosition()]:25;final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
         final Upscaler.Options options=new Upscaler.Options(selectedModel,use,factor,96,4,64_000_000L,sigma).withStrength(strength.value());
         final JSONObject job=new JSONObject();
@@ -419,7 +426,7 @@ public final class AiBatchActivity extends Activity {
                         }else save(staged,filename,item.key);
                         success++;
                         runOnUiThread(()->item.selected=false);
-                        report(item.name+" · "+describe(item)+(album?" · 待导入 ":" · 已保存 ")+result.width+" × "+result.height+" · "+AiUpscaleActivity.modelName(result.model)+" · "+options.strength+"%"+(result.reusedTiles>0?" · 已复用 "+result.reusedTiles+" 个区块":""));
+                        report(item.name+" · "+describe(item)+(album?" · 待导入 ":" · 已保存 ")+result.width+" × "+result.height+" · "+AiUpscaleActivity.modelName(result.model)+" · "+options.strength+"%"+(result.adjustments!=null&&options.strength>0?" · "+AiUpscaleActivity.adjustments(result.adjustments):"")+(result.reusedTiles>0?" · 已复用 "+result.reusedTiles+" 个区块":""));
                     }catch(CancellationException cancelled){break;}
                     catch(Exception|OutOfMemoryError|LinkageError error){failed++;report(item.name+"：失败，"+shortMessage(error));}
                     finally{if(staged!=null)staged.delete();}

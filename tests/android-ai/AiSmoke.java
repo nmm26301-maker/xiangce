@@ -529,11 +529,6 @@ public final class AiSmoke extends Instrumentation {
             require(p.protect&&q.protect&&Math.abs(p.left-.43f)<.001&&Math.abs(p.top-.54f)<.001
                 &&Math.abs(p.right-.72f)<.001&&Math.abs(p.bottom-.85f)<.001,"rotated protection");
             require(q.right-q.left>.32f&&q.top<.28f,"enclosing tilt bounds");
-            Thread.sleep(500);
-            Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"rotation screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.16.12-rotation.png"))){
-                screen.compress(Bitmap.CompressFormat.PNG,100,out);
-            }finally{screen.recycle();}
             runOnMainSync(()->((android.view.View)member(review,"apply")).performClick());waitForIdleSync();
             java.util.List<?> items=(java.util.List<?>)member(page,"items");
             for(int i=0;i<2;i++){
@@ -616,7 +611,7 @@ public final class AiSmoke extends Instrumentation {
             android.util.Log.i("FlipYearAiSmoke","BURST_PASS +12/-5, both boxes, blank rejected, preview, cancel, toggle, apply and undo");
         }finally{runOnMainSync(page::finish);for(File f:originals)f.delete();}
     }
-    private void batchRegions(Bitmap input)throws Exception{
+    private void batchRegions(Bitmap input,boolean auto)throws Exception{
         android.content.Context c=getTargetContext();String pkg=c.getPackageName();
         File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
         File[] originals=new File[3];
@@ -663,10 +658,11 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->call(page,"restoreQueue"));waitForIdleSync();
             require(Arrays.equals(first.selections(),((SelectionPreset)member(items.get(1),"preset")).selections()),"restore shared regions");
             require(((SelectionPreset)member(items.get(2),"preset")).size()==0,"restore full");
-            runOnMainSync(()->((android.view.View)member(page,"start")).performClick());
+            runOnMainSync(()->((android.view.View)member(page,auto?"autoBatch":"start")).performClick());
             for(int n=0;n<500&&(Boolean)member(page,"busy");n++){Thread.sleep(60);waitForIdleSync();}
             String log=((android.widget.TextView)member(page,"log")).getText().toString();
             require(!(Boolean)member(page,"busy")&&!prefs.contains("aiQueueV1"),"batch incomplete "+log);
+            if(auto)require(log.contains("自动修图"),"auto batch "+log);
             ContentResolver cr=c.getContentResolver();
             Uri table=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             int count=0;int[][] results=new int[3][];
@@ -692,7 +688,7 @@ public final class AiSmoke extends Instrumentation {
                 else if(results[0][j]!=raw[j])changed++;
             }
             require(changed>0&&!Arrays.equals(results[0],results[2]),"full frame vs preset");
-            android.util.Log.i("FlipYearAiSmoke","BATCH_REGIONS_PASS edit, copy, undo, unchecked, resume, invalid record, 3 MediaStore exports, protected pixels "+changed);
+            android.util.Log.i("FlipYearAiSmoke",(auto?"BATCH_RETOUCH_PASS":"BATCH_REGIONS_PASS")+" edit, copy, undo, unchecked, resume, invalid record, 3 MediaStore exports, protected pixels "+changed);
         }finally{
             prefs.edit().remove("aiQueueV1").remove("aiWritingV1").commit();
             runOnMainSync(page::finish);for(File file:originals)file.delete();
@@ -773,6 +769,64 @@ public final class AiSmoke extends Instrumentation {
             android.util.Log.i("FlipYearAiSmoke","BATCH_COMMIT_PASS launch, missing item isolation, commit, rollback, original bytes");
         }finally{old.delete();runOnMainSync(owner::finish);}
     }
+    private void retouchUi(Upscaler sdk)throws Exception{
+        android.content.Context c=getTargetContext();
+        String pkg=c.getPackageName(),id="local-photo-"+UUID.randomUUID();
+        File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();
+        File src=new File(folder,id+".bin");
+        Bitmap input=fixture(0);
+        int w=input.getWidth(),h=input.getHeight();
+        int[] raw=pixels(input);
+        for(int i=0;i<raw.length;i++)raw[i]=0xff000000|((raw[i]&0xfefefe)>>>1);
+        input.setPixels(raw,0,w,0,0,w,h);
+        try(FileOutputStream out=new FileOutputStream(src)){input.compress(Bitmap.CompressFormat.PNG,100,out);}
+        byte[] original=java.nio.file.Files.readAllBytes(src.toPath());
+        Upscaler.Options opts=Upscaler.Options.autoRetouch();
+        int loads=sdk.modelLoadCount();
+        Upscaler.Result full=sdk.enhance(input,opts,null);
+        Upscaler.Result zero=sdk.enhance(input,opts.withStrength(0),null);
+        Upscaler.Result masked=sdk.enhance(input,opts.withSelection(new Selection(.25f,.25f,.75f,.75f,true,0)),null);
+        int[] expected=pixels(full.bitmap),protectedPixels=pixels(masked.bitmap);
+        require(sdk.modelLoadCount()==loads&&full.adjustments.exposure>0&&Arrays.equals(raw,pixels(zero.bitmap)),"retouch settings");
+        long gain=0;
+        for(int i=0;i<raw.length;i++){
+            int x=i%w,y=i/w;
+            boolean guard=x>=w/4&&x<3*w/4&&y>=h/4&&y<3*h/4;
+            require(protectedPixels[i]==(guard?raw[i]:expected[i]),"retouch region");
+            gain+=((expected[i]>>8)&255)-((raw[i]>>8)&255);
+        }
+        require(gain>raw.length*5L&&Arrays.equals(raw,pixels(input)),"lift exposure and keep input");
+        try(Upscaler.Preview patch=sdk.preview(c.getContentResolver(),Uri.fromFile(src),.5f,.5f,opts)){
+            int pw=patch.after.getWidth(),ph=patch.after.getHeight();
+            int[] reference=new int[pw*ph];
+            full.bitmap.getPixels(reference,0,pw,patch.left,patch.top,pw,ph);
+            require(Arrays.equals(reference,pixels(patch.after)),"retouch patch");
+        }
+        full.bitmap.recycle();zero.bitmap.recycle();masked.bitmap.recycle();input.recycle();
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
+            .putExtra("source",id).putExtra("autoRetouch",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            for(int i=0;i<300&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            Upscaler.StreamResult r=(Upscaler.StreamResult)member(page,"streamedResult");
+            require(r!=null&&r.model==Upscaler.Model.AUTO_RETOUCH&&r.adjustments.exposure>0&&r.width==w&&r.height==h,
+                "auto start "+((android.widget.TextView)member(page,"status")).getText());
+            Bitmap png=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
+            require(Arrays.equals(expected,pixels(png)),"retouch stream parity");png.recycle();
+            require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
+            Thread.sleep(550);waitForIdleSync();
+            Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.0-retouch.png"))){
+                screen.compress(Bitmap.CompressFormat.PNG,100,out);
+            }finally{screen.recycle();}
+            for(int i=0;i<3;i++){
+                runOnMainSync(()->((android.view.View)member(page,"compare")).performClick());waitForIdleSync();
+                require((Boolean)member(page,"split")== (i==2)&&(Boolean)member(page,"showingResult")== (i!=1),"compare toggle");
+            }
+            require(Arrays.equals(original,java.nio.file.Files.readAllBytes(src.toPath())),"original bytes changed");
+            android.util.Log.i("FlipYearAiSmoke","RETOUCH_PASS one click, original bytes, exposure, mask, strength, preview, stream parity and compare");
+        }finally{runOnMainSync(page::finish);src.delete();}
+    }
+
     private void smoke() throws Exception {
         int w=65,h=35;
         Bitmap input=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
@@ -805,9 +859,11 @@ public final class AiSmoke extends Instrumentation {
             previewTest(sdk);
             albumTest(input);
             selectionUi();
-            batchRegions(input);
+            batchRegions(input,false);
+            batchRegions(input,true);
             burst();
             rotationUi();
+            retouchUi(sdk);
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){

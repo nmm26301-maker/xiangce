@@ -177,6 +177,12 @@ public final class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void open(String id, String book, String date, String name, String checksum, long bytes) {
+            launch(id,book,date,name,checksum,bytes,false);
+        }
+        @JavascriptInterface public void retouch(String id,String book,String date,String name,String checksum,long bytes){
+            launch(id,book,date,name,checksum,bytes,true);
+        }
+        private void launch(String id,String book,String date,String name,String checksum,long bytes,boolean retouch){
             runOnUiThread(() -> {
                 if (launchingAi || isFinishing()) return;
                 if (!AlbumArchive.photoId(id) && (id == null || !id.matches("device-[1-9][0-9]{0,18}"))) return;
@@ -187,7 +193,7 @@ public final class MainActivity extends Activity {
                 launchingAi = true;
                 try {
                     startActivityForResult(new Intent(MainActivity.this, AiUpscaleActivity.class)
-                        .putExtra(AiUpscaleActivity.SOURCE, id).putExtra(AiUpscaleActivity.BOOK, book)
+                        .putExtra(AiUpscaleActivity.AUTO,retouch).putExtra(AiUpscaleActivity.SOURCE, id).putExtra(AiUpscaleActivity.BOOK, book)
                         .putExtra(AiUpscaleActivity.DATE, date).putExtra(AiUpscaleActivity.NAME, name)
                         .putExtra(AiUpscaleActivity.HASH, checksum).putExtra(AiUpscaleActivity.BYTES, bytes),
                         AiUpscaleActivity.REQUEST);
