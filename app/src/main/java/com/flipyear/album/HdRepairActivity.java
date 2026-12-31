@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.*;
+import com.flipyear.upscale.Upscaler;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -18,21 +19,24 @@ public final class HdRepairActivity extends Activity {
     private static final int IMPORT=721,EXPORT=722;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile boolean dead,cancelled;
+    private volatile Thread activeThread;
     private boolean busy,processing;
     private Uri source;
     private String book,date,name;
-    private Bitmap original,result,workingOriginal;
+    private Bitmap original,result;
+    private int steps;
     private RetouchView preview;
-    private TextView status,modelStatus,dimensions,hint,strengthLabel;
+    private TextView status,modelStatus,dimensions,hint,strengthLabel,qualityLabel;
     private Spinner mode,quality;
     private SeekBar strength;
-    private CheckBox doubleSize;
-    private Button importButton,deleteButton,run,stop,saveAlbum,saveFile,compare;
+    private CheckBox doubleSize,keepColor,chain;
+    private Button importButton,deleteButton,run,stop,saveAlbum,saveFile,compare,reset;
     private boolean showOriginal;
     private int memory;
     private File directory(){return new File(getFilesDir(),"hd-repair-models");}
     private File model(int i){return new File(directory(),HdRepairModels.NAMES[i]);}
     private boolean installed(int i){return model(i).isFile();}
+    private boolean anyModel(){for(int n=0;n<HdRepairModels.NAMES.length;n++)if(installed(n))return true;return false;}
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private String str(String x){return x==null?"":x;}
     private String message(Throwable t){return t.getMessage()==null?t.getClass().getSimpleName():t.getMessage();}
@@ -48,32 +52,38 @@ public final class HdRepairActivity extends Activity {
         busy=true;refresh();worker.execute(()->{
             try{
                 Bitmap b=PhotoDecoder.decode(getContentResolver(),source,memory<192?1600:memory<320?2048:3072);
-                runOnUiThread(()->{if(dead){b.recycle();return;}original=b;preview.setImageBitmap(b);dimensions.setText("编辑预览 "+b.getWidth()+" × "+b.getHeight()+" · 原片完整保留");busy=false;status.setText("选择修复方式并导入其模型。");refresh();});
+                runOnUiThread(()->{if(dead){b.recycle();return;}original=b;preview.setImageBitmap(b);dimensions.setText("编辑预览 "+b.getWidth()+" × "+b.getHeight()+" · 原片完整保留");busy=false;status.setText("光影模型已内置，选择修复方式即可离线处理。");refresh();});
             }catch(Exception|OutOfMemoryError e){failed(e);}
         });
     }
     private void build(){
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(12),dp(16),dp(20));root.setBackgroundColor(0xfff7f5ef);
-        TextView heading=label("AI 高清修复",23);heading.setTypeface(null,Typeface.BOLD);root.addView(heading);
-        root.addView(label("独立神经网络恢复真实照片的观感，手机离线处理，不上传原片。",13));
+        TextView heading=label("AI 精修工作室",23);heading.setTypeface(null,Typeface.BOLD);root.addView(heading);
+        root.addView(label("免费本地模型 · 原片保留",13));
         dimensions=label("正在读取原片…",13);root.addView(dimensions);
         preview=new RetouchView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xff15201d);root.addView(preview,new LinearLayout.LayoutParams(-1,dp(320)));
         root.addView(label("修复方式",17));
-        mode=spinner(root,"人脸高清重建 · GFPGAN v1.4","全图去运动模糊 · NAFNet");
+        mode=spinner(root,"人脸高清重建 · GFPGAN v1.4","全图去运动模糊 · NAFNet",
+            "自然光影 · AI 自动选择","暗光细节恢复 · Retinexformer","快速暗光恢复 · IAT",
+            "欠曝 / 过曝校正 · IAT","黑白照片上色 · DDColor","全图纹理高清 2× · Real-ESRGAN");
+        mode.setSelection(2);
         hint=label("",13);root.addView(hint);
         modelStatus=label("",13);root.addView(modelStatus);
-        importButton=button(root,"导入本版高清修复 ZIP / 单个 ONNX",()->pick(IMPORT,"*/*"));
-        deleteButton=button(root,"清理已导入的高清修复模型",()->new AlertDialog.Builder(this).setMessage("只删除高清模型，不会影响原片、已保存相册或上一版工具箱。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{for(int n=0;n<3;n++)model(n).delete();refresh();}).show());
-        root.addView(label("去模糊工作尺寸（较大尺寸耗时更长）",13));
+        importButton=button(root,"导入可选人脸、去模糊或上色模型",()->pick(IMPORT,"*/*"));
+        deleteButton=button(root,"清理已导入的高清修复模型",()->new AlertDialog.Builder(this).setMessage("只删除高清模型，不会影响原片、已保存相册或上一版工具箱。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{for(int n=0;n<HdRepairModels.NAMES.length;n++)model(n).delete();refresh();}).show());
+        qualityLabel=label("去模糊工作尺寸（较大尺寸耗时更长）",13);root.addView(qualityLabel);
         quality=spinner(root,"长边 640 像素 · 快速测试","长边 960 像素 · 标准","长边 1536 像素 · 慢速精细","编辑原尺寸 · 很慢");quality.setSelection(1);
         doubleSize=new CheckBox(this);doubleSize.setText("小图输出 2×（人脸 AI 重建，背景普通放大）");doubleSize.setChecked(true);root.addView(doubleSize);
+        keepColor=new CheckBox(this);keepColor.setText("保留原色倾向，减少模型肤色偏差");keepColor.setChecked(true);root.addView(keepColor);
+        chain=new CheckBox(this);chain.setText("在当前修图结果上继续下一步");chain.setChecked(false);root.addView(chain);
         strengthLabel=label("修复融合强度 65%",14);root.addView(strengthLabel);
         strength=new SeekBar(this);strength.setMax(100);strength.setProgress(65);root.addView(strength);
         strength.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int n,boolean u){strengthLabel.setText("修复融合强度 "+n+"%");}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
         run=button(root,"开始本地神经网络修复",()->process());
-        stop=button(root,"停止（当前模型区块结束后）",()->{cancelled=true;stop.setEnabled(false);status.setText("正在请求停止…");});
+        stop=button(root,"停止（当前模型区块结束后）",()->{cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在请求停止…");});
         status=label("准备中",14);status.setTextColor(0xff276348);root.addView(status);
-        compare=button(root,"原图 / 滑动对比",()->toggle());
+        compare=button(root,"原片 / 滑动对比",()->toggle());
+        reset=button(root,"恢复原片，清除当前编辑结果",()->resetResult());
         button(root,"放大查看当前修复细节",()->detail());
         saveAlbum=button(root,"另存到当前相册",()->export(null));
         saveFile=button(root,"另存 PNG 到手机",()->pick(EXPORT,"image/png"));
@@ -82,16 +92,27 @@ public final class HdRepairActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);refresh();
     }
     private int selected(){return Math.max(0,mode.getSelectedItemPosition());}
-    private boolean ready(){return selected()==0?installed(0)&&installed(1):installed(2);}
+    private boolean ready(){int m=selected();return m==0?installed(0)&&installed(1):m==1?installed(2):m==6?installed(3):true;}
     private void refresh(){
         if(run==null)return;
         int m=selected();boolean idle=!busy&&original!=null;
-        hint.setText(m==0?"自动检测并对齐最多 4 张较大的人脸，补全模糊五官。生成细节可能不完全等同于真实原貌，建议先用 40% 至 65%。":"使用真实 GoPro 去运动模糊网络分块处理明暗细节，保持色彩。不是普通锐化；严重失焦、无法辨认的文字不保证恢复。");
-        modelStatus.setText(ready()?"模型已导入 · 离线可用":m==0?"需要 YuNet + GFPGAN，约 86MB":"需要 NAFNet，约 92MB");
-        mode.setEnabled(!busy);quality.setEnabled(!busy&&m==1);doubleSize.setEnabled(!busy&&m==0&&memory>=192);
-        strength.setEnabled(idle);importButton.setEnabled(!busy);deleteButton.setEnabled(!busy&&(installed(0)||installed(1)||installed(2)));
+        String[] hints={
+            "自动定位并重建最多 4 张较大人脸；生成细节不保证等于原貌，建议先用 40% 至 65%。",
+            "真实运动去模糊网络，按区块处理。严重失焦或不可辨认的文字不保证恢复。",
+            "按照片明暗特征选择内置模型，温和调整光线与色彩，再融合到原片纹理。",
+            "Retinexformer 暗光预测，保留输出原有尺寸及纹理；极暗区域仍可能有噪点。",
+            "轻量 IAT 网络恢复暗部光照，通常适合快速尝试。",
+            "IAT 曝光校正，改善欠曝和过曝光照。已完全剪白的像素无法真实恢复。",
+            "自动推断黑白照片色彩，保留原图明度和细节；生成色彩不代表历史真实颜色。",
+            "调用原有 Real-ESRGAN 神经网络进行全图 2× 放大；可在已有修图结果上使用。"
+        };
+        hint.setText(hints[m]);
+        modelStatus.setText(ready()?(m==0||m==1||m==6?"可选模型已导入 · 离线可用":"模型已内置 · 免费离线"):m==0?"尚需导入 YuNet + GFPGAN（约 86MB）":m==1?"尚需导入 NAFNet（约 92MB）":"尚需导入 DDColor（约 57MB）");
+        mode.setEnabled(!busy);quality.setEnabled(!busy&&m==1);quality.setVisibility(m==1?View.VISIBLE:View.GONE);qualityLabel.setVisibility(m==1?View.VISIBLE:View.GONE);doubleSize.setEnabled(!busy&&m==0&&memory>=192);doubleSize.setVisibility(m==0?View.VISIBLE:View.GONE);
+        keepColor.setEnabled(!busy&&m>=2&&m<=5);keepColor.setVisibility(m>=2&&m<=5?View.VISIBLE:View.GONE);chain.setEnabled(idle&&result!=null);
+        strength.setEnabled(idle);importButton.setEnabled(!busy);deleteButton.setEnabled(!busy&&anyModel());
         run.setEnabled(idle&&ready());stop.setEnabled(processing&&!cancelled);
-        compare.setEnabled(idle&&result!=null);saveAlbum.setEnabled(idle&&result!=null&&!book.isEmpty());saveFile.setEnabled(idle&&result!=null);
+        compare.setEnabled(idle&&result!=null);reset.setEnabled(idle&&result!=null);saveAlbum.setEnabled(idle&&result!=null&&!book.isEmpty());saveFile.setEnabled(idle&&result!=null);
     }
     private void pick(int request,String type){
         if(busy)return;
@@ -103,10 +124,10 @@ public final class HdRepairActivity extends Activity {
     private void importModels(Uri uri){
         if(busy)return;busy=true;status.setText("正在复制、校验 SHA-256 及模型结构…");refresh();
         worker.execute(()->{
-            File[] staged=new File[3];boolean[] loaded=new boolean[3];
+            int countModels=HdRepairModels.NAMES.length;File[] staged=new File[countModels];boolean[] loaded=new boolean[countModels];
             try{
                 if(!directory().isDirectory()&&!directory().mkdirs())throw new IOException("模型目录不可用");
-                for(int n=0;n<3;n++){staged[n]=new File(directory(),HdRepairModels.NAMES[n]+".part");staged[n].delete();}
+                for(int n=0;n<countModels;n++){staged[n]=new File(directory(),HdRepairModels.NAMES[n]+".part");staged[n].delete();}
                 try(InputStream raw=getContentResolver().openInputStream(uri)){
                     if(raw==null)throw new IOException("无法读取模型包");
                     BufferedInputStream stream=new BufferedInputStream(raw);stream.mark(4);int a=stream.read(),b=stream.read();stream.reset();
@@ -117,12 +138,12 @@ public final class HdRepairActivity extends Activity {
                                 if(++count>12||entry.isDirectory())throw new IOException("模型包格式不正确");
                                 String n=entry.getName();int index=Arrays.asList(HdRepairModels.NAMES).indexOf(n);
                                 if(index>=0){if(loaded[index])throw new IOException("发现重复模型");copyModel(zip,staged[index],index);loaded[index]=true;}
-                                else if(n.equals("README.md")||n.equals("MODEL-SOURCES.txt")||n.equals("GFPGAN-LICENSE.txt")||n.equals("YUNET-LICENSE.txt")||n.equals("NAFNET-LICENSE.txt"))OriginalBytes.transfer(zip,null,128_000);
+                                else if(n.equals("README.md")||n.equals("MODEL-SOURCES.txt")||n.equals("GFPGAN-LICENSE.txt")||n.equals("YUNET-LICENSE.txt")||n.equals("NAFNET-LICENSE.txt")||n.equals("DDCOLOR-LICENSE.txt"))OriginalBytes.transfer(zip,null,128_000);
                                 else throw new IOException("无法识别的包内文件："+n);
                                 zip.closeEntry();
                             }
                         }
-                        if(!loaded[0]&&!loaded[1]&&!loaded[2])throw new IOException("没有可安装模型");
+                        boolean haveModel=false;for(boolean one:loaded)haveModel|=one;if(!haveModel)throw new IOException("没有可安装模型");
                     }else{
                         File unknown=new File(directory(),"single.part");
                         try{
@@ -133,8 +154,8 @@ public final class HdRepairActivity extends Activity {
                         }finally{unknown.delete();}
                     }
                 }
-                for(int n=0;n<3;n++)if(loaded[n])HdRepairModels.validate(staged[n],n);
-                for(int n=0;n<3;n++)if(loaded[n]&&!staged[n].renameTo(model(n)))throw new IOException("模型安装失败");
+                for(int n=0;n<countModels;n++)if(loaded[n])HdRepairModels.validate(staged[n],n);
+                for(int n=0;n<countModels;n++)if(loaded[n]&&!staged[n].renameTo(model(n)))throw new IOException("模型安装失败");
                 runOnUiThread(()->{if(dead)return;busy=false;status.setText("模型已验证安装。以后不需要联网。");refresh();});
             }catch(Exception|OutOfMemoryError|LinkageError e){failed(e);}
             finally{for(File f:staged)if(f!=null)f.delete();}
@@ -146,36 +167,73 @@ public final class HdRepairActivity extends Activity {
             if(!HdRepairModels.SHA[i].equals(id.checksum))throw new IOException("模型 SHA-256 不匹配："+HdRepairModels.NAMES[i]);out.getFD().sync();
         }
     }
+    private Bitmap shrink(Bitmap input,int edge){
+        int w=input.getWidth(),h=input.getHeight(),longest=Math.max(w,h);
+        if(longest<=edge)return input;
+        float ratio=edge/(float)longest;return Bitmap.createScaledBitmap(input,Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)),true);
+    }
     private void process(){
         if(busy||original==null||!ready())return;
         int m=selected(),edge=new int[]{640,960,1536,3072}[Math.max(0,quality.getSelectedItemPosition())];
         float amount=strength.getProgress()/100f;boolean doubleOutput=doubleSize.isChecked()&&memory>=192;
+        boolean usePrevious=chain.isChecked()&&result!=null,preserve=keepColor.isChecked();
+        final Bitmap input=usePrevious?result:original;final int step=usePrevious?steps+1:1;
         if(amount<=0){status.setText("请选择大于 0% 的修复强度。");return;}
-        busy=true;processing=true;cancelled=false;status.setText("正在初始化离线模型，首次较慢…");refresh();
+        busy=true;processing=true;cancelled=false;status.setText("正在初始化离线模型，第 "+step+" 步…");refresh();
         worker.execute(()->{
-            Bitmap base=original,edited=null;
+            activeThread=Thread.currentThread();Bitmap base=input,edited=null;
             try{
-                if(m==1&&Math.max(base.getWidth(),base.getHeight())>edge)base=PhotoDecoder.decode(getContentResolver(),source,edge);
-                edited=m==0?HdRepairModels.faces(base,model(0),model(1),amount,doubleOutput,this::post,()->cancelled||dead):HdRepairModels.deblur(base,model(2),amount,this::post,()->cancelled||dead);
+                if(m==1)base=shrink(input,edge);
+                if(m==0)edited=HdRepairModels.faces(base,model(0),model(1),amount,doubleOutput,this::post,()->cancelled||dead);
+                else if(m==1)edited=HdRepairModels.deblur(base,model(2),amount,this::post,()->cancelled||dead);
+                else if(m==6)edited=PhotoToneModels.colorize(base,model(3),amount,this::post,()->cancelled||dead);
+                else if(m==7){
+                    long pixels=(long)base.getWidth()*base.getHeight()*4;
+                    if(pixels>16_000_000L)throw new IOException("2× 输出将超过安全像素上限，请先采用较小工作图，或回到原高清化分块输出。");
+                    try(Upscaler up=new Upscaler(this)){
+                        Upscaler.Options policy=new Upscaler.Options(Upscaler.Model.FAST_PHOTO,Upscaler.Backend.AUTO,2,80,
+                            Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-1)),16_000_000L).withStrength(Math.round(amount*100));
+                        edited=up.enhance(base,policy,(done,total,backend)->{
+                            if(cancelled||dead)throw new CancellationException("已取消处理");
+                            post("Real-ESRGAN "+done+"/"+total+" · "+backend);
+                        }).bitmap;
+                    }
+                }else{
+                    int tone=m==2?PhotoToneModels.choose(base):m==3?PhotoToneModels.LOW_FINE:m==4?PhotoToneModels.LOW_FAST:PhotoToneModels.EXPOSURE;
+                    float blend=m==2&&tone==PhotoToneModels.EXPOSURE?amount*.65f:amount;
+                    edited=PhotoToneModels.lighting(this,base,tone,blend,preserve,memory<192?256:320,this::post,()->cancelled||dead);
+                }
                 if(cancelled||dead)throw new InterruptedException("已取消处理");
-                final Bitmap e=edited,b=base;edited=null;base=original;
+                final Bitmap e=edited;edited=null;
                 runOnUiThread(()->{
-                    if(dead){e.recycle();if(b!=original)b.recycle();return;}
-                    if(result!=null)result.recycle();if(workingOriginal!=null&&workingOriginal!=original)workingOriginal.recycle();
-                    result=e;workingOriginal=b;showOriginal=false;preview.setImageBitmap(e);preview.showSplit(b,e);
-                    dimensions.setText("修复结果 "+e.getWidth()+" × "+e.getHeight()+" · 原片保留");
-                    busy=false;processing=false;status.setText("神经网络已完成。左右拖动对比，可另存独立 PNG。");refresh();
+                    if(dead){e.recycle();return;}
+                    Bitmap previous=result;result=e;steps=step;showOriginal=false;
+                    preview.setImageBitmap(e);preview.showSplit(original,e);
+                    if(previous!=null&&previous!=e)previous.recycle();
+                    dimensions.setText("当前结果 "+e.getWidth()+" × "+e.getHeight()+" · 已完成 "+steps+" 步 · 原片保留");
+                    busy=false;processing=false;status.setText("模型执行完成。勾选继续下一步，或直接另存 PNG。");refresh();
                 });
             }catch(Exception|OutOfMemoryError|LinkageError e){failed(e);}
-            finally{if(edited!=null)edited.recycle();if(base!=original)base.recycle();}
+            finally{
+                if(edited!=null&&edited!=input)edited.recycle();if(base!=input)base.recycle();
+                activeThread=null;Thread.interrupted();
+                if(dead){if(result!=null&&!result.isRecycled())result.recycle();if(original!=null&&!original.isRecycled())original.recycle();}
+            }
         });
     }
-    private void toggle(){if(result==null)return;showOriginal=!showOriginal;if(showOriginal){preview.showSplit(null,null);preview.setImageBitmap(workingOriginal);}else{preview.setImageBitmap(result);preview.showSplit(workingOriginal,result);}}
+    private void resetResult(){
+        if(busy||result==null)return;
+        Bitmap previous=result;result=null;steps=0;showOriginal=false;chain.setChecked(false);
+        preview.showSplit(null,null);preview.setImageBitmap(original);previous.recycle();
+        dimensions.setText("编辑预览 "+original.getWidth()+" × "+original.getHeight()+" · 原片保留");
+        status.setText("已回到原片，未删除相册中的保存结果。");refresh();
+    }
+    private void toggle(){if(result==null)return;showOriginal=!showOriginal;if(showOriginal){preview.showSplit(null,null);preview.setImageBitmap(original);}else{preview.setImageBitmap(result);preview.showSplit(original,result);}}
     private void detail(){
         if(busy||result==null){Toast.makeText(this,"先完成修复",Toast.LENGTH_SHORT).show();return;}
         // Center zoom with both images cropped to the same normalized coordinates. No giant duplicate bitmaps.
         RetouchView compareView=new RetouchView(this);compareView.setScaleType(ImageView.ScaleType.FIT_CENTER);compareView.setBackgroundColor(0xff15201d);
-        Bitmap a=crop(workingOriginal),b=crop(result);compareView.setImageBitmap(b);compareView.showSplit(a,b);
+        Bitmap a=crop(original),b=crop(result);compareView.setImageBitmap(b);compareView.showSplit(a,b);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("中心局部 · 滑动对比").setView(compareView).setPositiveButton("关闭",null).create();
         d.setOnDismissListener(v->{a.recycle();b.recycle();});d.show();compareView.getLayoutParams().height=dp(420);compareView.requestLayout();
     }
@@ -199,5 +257,5 @@ public final class HdRepairActivity extends Activity {
     }
     @Override protected void onActivityResult(int req,int code,Intent data){super.onActivityResult(req,code,data);if(code!=RESULT_OK||data==null||data.getData()==null)return;if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
     @Override public void onBackPressed(){if(busy){Toast.makeText(this,"请先等待或停止当前修复。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
-    @Override protected void onDestroy(){dead=true;cancelled=true;worker.shutdown();if(!busy){if(result!=null)result.recycle();if(workingOriginal!=null&&workingOriginal!=original)workingOriginal.recycle();if(original!=null)original.recycle();}super.onDestroy();}
+    @Override protected void onDestroy(){dead=true;cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
 }

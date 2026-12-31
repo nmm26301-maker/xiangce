@@ -20,4 +20,10 @@ with zipfile.ZipFile(apk) as z,zipfile.ZipFile(aar) as s:
             assert z.getinfo("lib/"+abi+"/"+so).compress_type==zipfile.ZIP_STORED
     assert "assets/local-ai-licenses/MODEL-SOURCES.txt" in z.namelist()
     assert "assets/hd-repair-licenses/MODEL-SOURCES.txt" in z.namelist()
+    assert "assets/hd-repair-licenses/PHOTO-TONE-SOURCES.txt" in z.namelist()
+    import runpy
+    pins=runpy.run_path(str(__import__("pathlib").Path(__file__).resolve().parents[2]/"scripts/fetch-photo-tone-models.py"))["FILES"]
+    for name,(_,size,digest) in pins.items():
+        data=z.read("assets/photo-tone/"+name)
+        assert len(data)==size and hashlib.sha256(data).hexdigest()==digest,name
 print("APK contains exact AAR models, all native ABIs and Android AI entry.")

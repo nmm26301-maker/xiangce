@@ -8,10 +8,10 @@ import java.util.*;
 
 /** Real, offline neural photo restoration. YuNet detects landmarks, GFPGAN restores aligned faces. */
 final class HdRepairModels {
-    static final String[] NAMES={"face_detection_yunet_2023mar.onnx","gfpgan-v1.4-int8.onnx","deblurring_nafnet_2025may.onnx"};
+    static final String[] NAMES={"face_detection_yunet_2023mar.onnx","gfpgan-v1.4-int8.onnx","deblurring_nafnet_2025may.onnx","ddcolor-paper-tiny-int8.onnx"};
     static final String[] SHA={"8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
-        "9771b4b4eb9568d4458bbee4ebb59ef9380827a6f91a5814603b08bf356db91b","07263f416febecce10193dd648e950b22e397cf521eedab1a114ef77b2bc9587"};
-    static final long[] LIMITS={1_000_000L,90_000_000L,95_000_000L};
+        "9771b4b4eb9568d4458bbee4ebb59ef9380827a6f91a5814603b08bf356db91b","07263f416febecce10193dd648e950b22e397cf521eedab1a114ef77b2bc9587","29f3a5f5f794959faebaf034a142c34712833623f9ce672f6ef8f0a8ae8e5f5a"};
+    static final long[] LIMITS={1_000_000L,90_000_000L,95_000_000L,60_000_000L};
     static final int DET=640,FACE=512;
     static final float[][] TEMPLATE={{192.98138f,239.94708f},{318.90277f,240.1936f},{256.63416f,314.01935f},{201.26117f,371.41043f},{313.08905f,371.15118f}};
     interface Progress{void post(String msg);}
@@ -28,9 +28,14 @@ final class HdRepairModels {
         TensorInfo in=(TensorInfo)s.getInputInfo().get(inputName(n)).getInfo();
         long[] d=in.getShape();
         if(in.type!=OnnxJavaType.FLOAT||d.length!=4||d[1]!=3||(d[0]!=1&&d[0]!=-1)||
-           (n==0&&(d[2]!=DET||d[3]!=DET))||(n==1&&(d[2]!=FACE||d[3]!=FACE)))throw new IOException("模型输入格式错误");
+           (n==0&&(d[2]!=DET||d[3]!=DET))||((n==1||n==3)&&(d[2]!=FACE||d[3]!=FACE)))throw new IOException("模型输入格式错误");
         if(n<1){for(int stride:new int[]{8,16,32})for(String prefix:new String[]{"cls_","obj_","bbox_","kps_"})if(!s.getOutputNames().contains(prefix+stride))throw new IOException("YuNet 输出缺失");}
         else if(!s.getOutputNames().equals(Collections.singleton("output")))throw new IOException("模型输出错误");
+        if(n==3){
+            TensorInfo out=(TensorInfo)s.getOutputInfo().get("output").getInfo();
+            long[] shape=out.getShape();
+            if(out.type!=OnnxJavaType.FLOAT||shape.length!=4||shape[1]!=2||shape[2]!=512||shape[3]!=512)throw new IOException("DDColor 色彩输出结构不符");
+        }
     }
     static void validate(File file,int n)throws Exception{
         try(OrtSession.SessionOptions o=options();OrtSession s=OrtEnvironment.getEnvironment().createSession(file.getAbsolutePath(),o)){verify(s,n);}

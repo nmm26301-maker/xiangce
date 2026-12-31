@@ -268,7 +268,7 @@ public final class AiUpscaleActivity extends Activity {
             i.putExtra(SOURCE,sourceId).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,name);
             startActivityForResult(i,LocalAiStudioActivity.REQUEST);
         });root.addView(studio);
-        hdRepair=button("AI 高清修复 · 人脸重建 / 真实去模糊");hdRepair.setEnabled(false);
+        hdRepair=button("AI 精修工作室 · 光影 / 人像 / 高清 / 上色");hdRepair.setEnabled(false);
         hdRepair.setOnClickListener(v->{
             if(!loaded||working||saving)return;
             Intent i=new Intent(this,HdRepairActivity.class);

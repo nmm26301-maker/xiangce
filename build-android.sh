@@ -19,6 +19,7 @@ for abi in arm64-v8a armeabi-v7a x86_64; do
     mkdir -p "build/apk-native/lib/$abi"
     cp build/ort/jni/"$abi"/*.so "build/apk-native/lib/$abi/"
 done
+python3 scripts/fetch-photo-tone-models.py
 cp -a app/src/main/assets/. build/apk-assets/
 cp -a build/upscale/assets/. build/apk-assets/
 cp -a build/upscale/jni/. build/apk-native/lib/

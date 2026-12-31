@@ -943,7 +943,7 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.19.0-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.20.0-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             long opened=android.os.SystemClock.elapsedRealtime();
@@ -961,7 +961,7 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
             require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
             Bitmap zoomScreen=getUiAutomation().takeScreenshot();
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.19.0-zoom.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.20.0-zoom.png"))){
                 zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{zoomScreen.recycle();}
             runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();
@@ -992,7 +992,35 @@ public final class AiSmoke extends Instrumentation {
         }finally{runOnMainSync(page::finish);src.delete();}
     }
 
+    // Run real packaged ONNX graphs in the target app's classloader and verify non-destructive outputs.
+    // Optional large DDColor remains a separately imported model and is tested in the desktop fixture.
+    private void photoToneSmoke() throws Exception {
+        android.content.Context c=getTargetContext();
+        ClassLoader loader=c.getClassLoader();
+        Class<?> models=Class.forName("com.flipyear.album.PhotoToneModels",true,loader);
+        Class<?> progress=Class.forName("com.flipyear.album.HdRepairModels$Progress",true,loader);
+        Class<?> cancel=Class.forName("com.flipyear.album.HdRepairModels$Cancel",true,loader);
+        Object tick=java.lang.reflect.Proxy.newProxyInstance(loader,new Class<?>[]{progress},(proxy,m,args)->null);
+        Object noCancel=java.lang.reflect.Proxy.newProxyInstance(loader,new Class<?>[]{cancel},(proxy,m,args)->false);
+        java.lang.reflect.Method run=models.getDeclaredMethod("lighting",android.content.Context.class,Bitmap.class,int.class,float.class,boolean.class,int.class,progress,cancel);run.setAccessible(true);
+        Bitmap input=Bitmap.createBitmap(96,64,Bitmap.Config.ARGB_8888);
+        int[] raw=new int[96*64];for(int i=0;i<raw.length;i++){int g=16+(i%96)*42/96+(i/96)%13;raw[i]=0xff000000|((g+7)<<16)|(g<<8)|(g-6);}
+        input.setPixels(raw,0,96,0,0,96,64);
+        try{
+            for(int mode=0;mode<3;mode++){
+                Bitmap out=(Bitmap)run.invoke(null,c,input,mode,.65f,true,96,tick,noCancel);
+                try{
+                    require(out.getWidth()==96&&out.getHeight()==64,"tone preserves dimensions");
+                    require(!Arrays.equals(raw,pixels(out)),"real tone network changes output "+mode);
+                    require(Arrays.equals(raw,pixels(input)),"tone source preserved");
+                }finally{out.recycle();}
+            }
+            android.util.Log.i("FlipYearAiSmoke","PHOTO_TONE_ONNX_PASS packaged IAT & Retinexformer");
+        }finally{input.recycle();}
+    }
+
     private void smoke() throws Exception {
+        photoToneSmoke();
         int w=65,h=35;
         Bitmap input=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
         int[] clean=new int[w*h],noisy=new int[w*h];Random random=new Random(41);

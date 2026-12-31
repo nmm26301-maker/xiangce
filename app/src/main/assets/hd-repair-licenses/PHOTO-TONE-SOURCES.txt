@@ -1,0 +1,21 @@
+FlipYear 2.20.0 bundled neural lighting graphs:
+IAT (Cui et al., University of Tokyo; Apache-2.0)
+https://github.com/cuiziteng/Illumination-Adaptive-Transformer
+ONNX converter eleasm/IAT-ONNX at revision 6a2bfefd823bbe167fbbfcba13296899ea398afc
+https://huggingface.co/eleasm/IAT-ONNX/tree/6a2bfefd823bbe167fbbfcba13296899ea398afc
+iat_lol_v1.onnx + data, iat_exposure.onnx + data.
+LOL-V2 omitted because it produced a flattened grey cast on our test image.
+For exact SHA-256 pins see scripts/fetch-photo-tone-models.py.
+
+Retinexformer (Cai et al.; MIT) conversion by resenh (MIT)
+https://github.com/caiyuanhao1998/Retinexformer
+https://github.com/SharadhNaidu/resen
+https://huggingface.co/SharadhNaiduTrains/resenh/tree/8bbc1cc998d988f9e210680f9db81e9ff60569bd
+web/resenh-web-dl.onnx (network-only, not the hybrid/prior pipeline)
+SHA256 d1626409382459efeb2f6937d38f6d3348de6c6956bb1c6796f31ef22784d7a7
+
+DDColor (Piddnad/Alibaba; Apache-2.0), optional model.
+https://github.com/piddnad/DDColor
+https://huggingface.co/momoapps/optimix-models/tree/1004324403ed73e38d47a116ab7970dc30612a9a
+ddcolor-paper-tiny-int8.onnx
+SHA256 29f3a5f5f794959faebaf034a142c34712833623f9ce672f6ef8f0a8ae8e5f5a

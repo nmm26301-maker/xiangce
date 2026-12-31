@@ -14,3 +14,10 @@ android {
 
 // Build upscale-sdk first; release AAR carries all offline models and native code.
 dependencies { implementation files('../upscale-sdk/library/build/outputs/aar/library-release.aar'); implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0' }
+
+// Download and verify the bundled photo-tone graph assets for Gradle builds, too.
+tasks.register('fetchPhotoToneModels', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'python3', 'scripts/fetch-photo-tone-models.py'
+}
+tasks.named('preBuild').configure { dependsOn 'fetchPhotoToneModels' }

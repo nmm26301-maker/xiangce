@@ -11,3 +11,8 @@ tests/roundtrip.json
 
 third_party/webgl/node_modules/
 device-reports/
+
+# Reproducible, hash-pinned assets fetched by the build script.
+app/src/main/assets/photo-tone/*.onnx
+app/src/main/assets/photo-tone/*.onnx.data
+app/src/main/assets/photo-tone/*.part
