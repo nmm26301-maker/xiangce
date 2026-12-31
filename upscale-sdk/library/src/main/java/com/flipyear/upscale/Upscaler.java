@@ -21,7 +21,7 @@ public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
         FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
-        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID("");
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID(""), RETOUCH_SMART("");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -48,7 +48,7 @@ public final class Upscaler implements AutoCloseable {
         }
         private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,java.util.List<Selection> areas,AutoRetouch plan) {
             this.plan=plan;
-            if((model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID)&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
+            if((model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART)&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
             this.selections=areas;
             this.selection=areas.isEmpty()?null:areas.get(0);
             this.strength=DetailBlend.checked(strength);
@@ -67,7 +67,8 @@ public final class Upscaler implements AutoCloseable {
         public static Options autoRetouch(){return new Options(Model.AUTO_RETOUCH,Backend.CPU,1,160,1,64_000_000L);}
         /** Stronger same-size retouch with adaptive tone and local contrast. */
         public static Options vividRetouch(){return new Options(Model.RETOUCH_VIVID,Backend.CPU,1,160,1,64_000_000L);}
-        private boolean retouch(){return model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID;}
+        public static Options smartRetouch(){return new Options(Model.RETOUCH_SMART,Backend.CPU,1,160,1,64_000_000L);}
+        private boolean retouch(){return model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART;}
         private Options measured(AutoRetouch plan){
             return new Options(model,Backend.CPU,1,tileSize,threads,maxOutputPixels,noiseSigma,strength,selections,plan);
         }
@@ -342,6 +343,13 @@ public final class Upscaler implements AutoCloseable {
             android.graphics.BitmapFactory.decodeStream(in,null,opt);
         }
         if(opt.outWidth<1||opt.outHeight<1)throw new IOException("Cannot analyze input");
+        SmartRetouch.Texture texture=null;
+        if(style==Model.RETOUCH_SMART&&Math.max(opt.outWidth,opt.outHeight)>768){
+            try(java.io.InputStream source=resolver.openInputStream(uri)){
+                android.graphics.BitmapRegionDecoder decoder=android.graphics.BitmapRegionDecoder.newInstance(source,false);
+                if(decoder!=null)try{texture=texture(null,decoder,opt.outWidth,opt.outHeight);}finally{decoder.recycle();}
+            }catch(IOException|IllegalArgumentException ignored){ /* Fall back to the overview if region access is unsupported. */ }
+        }
         opt.inSampleSize=1;
         while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>768)opt.inSampleSize*=2;
         opt.inJustDecodeBounds=false;opt.inPreferredConfig=Bitmap.Config.ARGB_8888;
@@ -349,10 +357,30 @@ public final class Upscaler implements AutoCloseable {
         try(java.io.InputStream in=resolver.openInputStream(uri)){
             Bitmap b=android.graphics.BitmapFactory.decodeStream(in,null,opt);
             if(b==null)throw new IOException("Cannot analyze photo");
-            try{return measure(b,style);}finally{b.recycle();}
+            try{return measure(b,style,texture);}finally{b.recycle();}
         }
     }
+    private SmartRetouch.Texture texture(Bitmap input,android.graphics.BitmapRegionDecoder decoder,int w,int h){
+        SmartRetouch.Texture t=new SmartRetouch.Texture();
+        int pw=Math.min(144,w),ph=Math.min(144,h);int[] px=new int[pw*ph];
+        for(int k=1;k<=3;k++){
+            checkCancellation();
+            int x=(w-pw)*k/4,y=(h-ph)*(k==1?3:k==2?2:1)/4;
+            if(input!=null)input.getPixels(px,0,pw,x,y,pw,ph);
+            else{
+                Bitmap part=decoder.decodeRegion(new android.graphics.Rect(x,y,x+pw,y+ph),null);
+                if(part==null)continue;
+                try{part.getPixels(px,0,pw,0,0,pw,ph);}finally{part.recycle();}
+            }
+            t.sample(px,pw,ph);
+        }
+        return t;
+    }
     private AutoRetouch measure(Bitmap input,Model style){
+        int w=input.getWidth(),h=input.getHeight();
+        return measure(input,style,style==Model.RETOUCH_SMART&&Math.max(w,h)>768?texture(input,null,w,h):null);
+    }
+    private AutoRetouch measure(Bitmap input,Model style,SmartRetouch.Texture texture){
         checkCancellation();
         int w=input.getWidth(),h=input.getHeight();
         float ratio=Math.min(1,768f/Math.max(w,h));
@@ -360,10 +388,11 @@ public final class Upscaler implements AutoCloseable {
         try{
             w=sample.getWidth();h=sample.getHeight();
             int[] pixels=new int[w*h];sample.getPixels(pixels,0,w,0,0,w,h);
+            if(style==Model.RETOUCH_SMART)return AutoRetouch.analyzeSmart(pixels,w,h,texture);
             return style==Model.RETOUCH_VIVID?AutoRetouch.analyzeVivid(pixels,w,h):AutoRetouch.analyze(pixels,w,h);
         }finally{if(sample!=input)sample.recycle();}
     }
-    static int padding(Model model){return model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
+    static int padding(Model model){return model==Model.RETOUCH_SMART?SmartRetouch.RADIUS:model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
     private void checkCancellation() {
         if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
     }

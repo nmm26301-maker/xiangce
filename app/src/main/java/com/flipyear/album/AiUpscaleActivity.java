@@ -32,14 +32,31 @@ public final class AiUpscaleActivity extends Activity {
     static final int REQUEST=222;
     static final String AUTO="autoRetouch";
     private Button quick,quickSave;
+    private LinearLayout styleRow;
+    private final Button[] styles=new Button[3];
+    private static final String[] styleLabels={"智能","自然","通透"};
+    private static final int[] styleModels={9,7,8};
+    private int currentStyle(){return plan()==null||plan().smartStyle?0:plan().vividStyle?2:1;}
     private TextView report,headingTitle;
     private boolean split;
-    private static boolean retouch(Upscaler.Model m){return m==Upscaler.Model.AUTO_RETOUCH||m==Upscaler.Model.RETOUCH_VIVID;}
+    private static boolean retouch(Upscaler.Model m){return m==Upscaler.Model.AUTO_RETOUCH||m==Upscaler.Model.RETOUCH_VIVID||m==Upscaler.Model.RETOUCH_SMART;}
     private boolean autoMode(){return retouch(selectedModel());}
     private AutoRetouch plan(){return streamedResult!=null?streamedResult.adjustments:result!=null?result.adjustments:null;}
     static String adjustments(AutoRetouch p){
         if(p==null)return "";
         java.util.List<String> edits=new java.util.ArrayList<>();
+        if(p.smartStyle){
+            if(p.backlit)edits.add("逆光补偿");
+            else if(p.lowLight)edits.add("暗光提亮");
+            else if(p.exposure>3)edits.add("提亮中间调");
+            else if(p.exposure< -3)edits.add("平衡曝光");
+            if(p.denoise>0)edits.add("降噪");
+            if(p.recovery>=25)edits.add("轻度去模糊");
+            else if(p.clarity>0)edits.add("增强细节");
+            if(p.adjustsColor())edits.add("校正偏色");
+            if(p.vibrance>0)edits.add("优化色彩");
+            return edits.isEmpty()?"保留原有光色":android.text.TextUtils.join(" · ",edits);
+        }
         if(p.exposure>0)edits.add("提亮");else if(p.exposure<0)edits.add("降低曝光");
         if(p.shadows>0)edits.add("提亮暗部");
         if(p.highlights>0)edits.add("压低高光");
@@ -52,11 +69,11 @@ public final class AiUpscaleActivity extends Activity {
     }
     private void autoStart(){
         if(!loaded||working||saving)return;
-        AutoRetouch lastPlan=plan();
-        boolean current=resultStrength==strength.value()&&sameArea();
-        boolean vivid=lastPlan==null?selectedModel()!=Upscaler.Model.AUTO_RETOUCH:
-            current?!lastPlan.vividStyle:lastPlan.vividStyle;
-        model.setSelection(vivid?8:7);scale.setSelection(0);backend.setSelection(1);sourceMode.setSelection(2);
+        runStyle(plan()!=null?currentStyle():selectedModel()==Upscaler.Model.AUTO_RETOUCH?1:selectedModel()==Upscaler.Model.RETOUCH_VIVID?2:0);
+    }
+    private void runStyle(int style){
+        if(!loaded||working||saving)return;
+        model.setSelection(styleModels[style]);scale.setSelection(0);backend.setSelection(1);sourceMode.setSelection(2);
         updateEstimate();process();
     }
     private Button action(String name,boolean primary){
@@ -184,6 +201,14 @@ public final class AiUpscaleActivity extends Activity {
         root.addView(image,new LinearLayout.LayoutParams(-1,dp(285)));
         report=text("",14);report.setTextColor(0xff23634d);report.setPadding(0,dp(7),0,dp(7));
         report.setVisibility(View.GONE);root.addView(report);
+        styleRow=new LinearLayout(this);styleRow.setPadding(0,0,0,dp(8));styleRow.setVisibility(View.GONE);
+        for(int i=0;i<styles.length;i++){
+            final int style=i;
+            Button b=styles[i]=action(styleLabels[i],false);b.setOnClickListener(v->runStyle(style));
+            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(0,dp(44),1);if(i!=0)slot.leftMargin=dp(6);
+            styleRow.addView(b,slot);
+        }
+        root.addView(styleRow);
         LinearLayout fast=new LinearLayout(this);root.addView(fast);
         quick=action("自动修图",true);quick.setEnabled(false);quick.setOnClickListener(v->{if(working)requestStop();else autoStart();});
         fast.addView(quick,new LinearLayout.LayoutParams(0,dp(46),1));
@@ -212,7 +237,7 @@ public final class AiUpscaleActivity extends Activity {
         });
         root.addView(editArea);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
-        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 自然","自动修图 · 通透"});
+        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 自然","自动修图 · 通透","自动修图 · 智能"});
         strength=new StrengthControl(this,100,value->{
             if(hasResult()&&!working&&!saving){
                 boolean matches=value==resultStrength&&sameArea();
@@ -342,6 +367,7 @@ public final class AiUpscaleActivity extends Activity {
             case 6:return Upscaler.Model.AUTO_SELECT;
             case 7:return Upscaler.Model.AUTO_RETOUCH;
             case 8:return Upscaler.Model.RETOUCH_VIVID;
+            case 9:return Upscaler.Model.RETOUCH_SMART;
             default:return Upscaler.Model.FAST_PHOTO;
         }
     }
@@ -349,7 +375,7 @@ public final class AiUpscaleActivity extends Activity {
         switch(m){
             case FAST_PHOTO:return "快速照片";case GENTLE_PHOTO:return "柔和修复";
             case ANIME:return "动漫插画";case DENOISE:return "独立降噪";case PORTRAIT:return "人像细节";
-            case AUTO_RETOUCH:return "自动修图 · 自然";case RETOUCH_VIVID:return "自动修图 · 通透";case PHOTO:return "精细照片";default:return "自动选择";
+            case AUTO_RETOUCH:return "自动修图 · 自然";case RETOUCH_VIVID:return "自动修图 · 通透";case RETOUCH_SMART:return "自动修图 · 智能";case PHOTO:return "精细照片";default:return "自动选择";
         }
     }
     private void trial(){
@@ -453,7 +479,15 @@ public final class AiUpscaleActivity extends Activity {
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
         editArea.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE&&!autoMode());noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle&&!autoMode());
-        quick.setText(working?"停止":plan()==null?"自动修图":!current?"重新修图":plan().vividStyle?"换自然档":"换通透档");quick.setEnabled(idle||(working&&!cancel));
+        styleRow.setVisibility(plan()!=null?View.VISIBLE:View.GONE);
+        if(plan()!=null)for(int i=0;i<styles.length;i++){
+            boolean active=currentStyle()==i;
+            Button b=styles[i];b.setSelected(active);b.setEnabled(idle&&(!active||!current));
+            b.setTextColor(active?0xffffffff:0xff20543f);
+            ((android.graphics.drawable.GradientDrawable)b.getBackground()).setColor(active?0xff22634d:0xffe1ebe3);
+        }
+        quick.setVisibility(plan()!=null&&current?View.GONE:View.VISIBLE);
+        quick.setText(working?"停止":plan()==null?"自动修图":"重新修图");quick.setEnabled(idle||(working&&!cancel));
         quickSave.setVisibility(plan()!=null?View.VISIBLE:View.GONE);quickSave.setEnabled(idle&&current&&hasResult());quickSave.setAlpha(quickSave.isEnabled()?1:.45f);
         report.setVisibility((working&&autoMode())||plan()!=null||(getIntent().getBooleanExtra(AUTO,false)&&!working&&!hasResult())?View.VISIBLE:View.GONE);
         if(working&&autoMode())report.setText(cancel?"正在停止…":"正在分析明暗、色彩和噪点…");
@@ -465,7 +499,7 @@ public final class AiUpscaleActivity extends Activity {
     private void refreshPreview(){
         image.showSplit(split?beforePreview:null,split?afterPreview:null);
         image.setImageBitmap(showingResult&&afterPreview!=null?afterPreview:beforePreview);
-        previewLabel.setText(split?(plan().vividStyle?"原图与通透档 · 左右拖动对比":"原图与自然档 · 左右拖动对比"):showingResult&&afterPreview!=null?(plan()!=null?"修图效果":"高清图预览"):"原图预览");
+        previewLabel.setText(split?("原图与"+styleLabels[currentStyle()]+"档 · 左右拖动对比"):showingResult&&afterPreview!=null?(plan()!=null?"修图效果":"高清图预览"):"原图预览");
         compare.setText(split?"查看效果":showingResult?"查看原图":plan()!=null?"滑动对比":"查看高清图");
     }
     private void clearResult(){

@@ -3,7 +3,10 @@ package com.flipyear.upscale;
 /** A per-image, immutable tonal and detail plan for natural, same-size edits. */
 public final class AutoRetouch {
     /** True for the higher contrast style. Natural mode retains the original curves. */
-    public final boolean vividStyle;
+    public final boolean vividStyle,smartStyle,backlit,lowLight;
+    /** Estimated detail recovery on a 0 to 100 scale, not a quality score. */
+    public final int recovery;
+    private final SmartRetouch smart;
     static final int RADIUS=6;
     public final int exposure,shadows,highlights,contrast,vibrance,denoise,clarity;
     public final float redGain,greenGain,blueGain;
@@ -23,6 +26,26 @@ public final class AutoRetouch {
     }
     public static AutoRetouch analyzeVivid(int[] pixels,int width,int height){
         return analyze(pixels,width,height,true);
+    }
+    public static AutoRetouch analyzeSmart(int[] pixels,int width,int height){
+        return analyzeSmart(pixels,width,height,null);
+    }
+    static AutoRetouch analyzeSmart(int[] pixels,int width,int height,SmartRetouch.Texture texture){
+        AutoRetouch vivid=analyzeVivid(pixels,width,height);
+        if(texture==null||texture.samples<64){
+            texture=new SmartRetouch.Texture();texture.sample(pixels,width,height);
+        }
+        return new AutoRetouch(vivid,new SmartRetouch(pixels,texture,vivid.tone));
+    }
+    private AutoRetouch(AutoRetouch v,SmartRetouch profile){
+        smart=profile;smartStyle=true;vividStyle=false;
+        backlit=smart.backlit;lowLight=smart.lowLight;recovery=smart.restore;
+        exposure=Math.round(smart.curve[128]-128);shadows=Math.max(0,Math.round(smart.curve[50]-50));
+        highlights=Math.max(0,Math.round(220-smart.curve[220]));contrast=v.contrast;
+        vibrance=Math.round(v.vibrance*profile.saturation);
+        denoise=Math.min(100,Math.max(0,Math.max(profile.noise,profile.colourNoise)-2)*16);
+        clarity=Math.max(recovery,Math.max(0,42-profile.noise*6));
+        redGain=v.redGain;greenGain=v.greenGain;blueGain=v.blueGain;
     }
     private static AutoRetouch analyze(int[] pixels,int width,int height,boolean plus){
         if(width<1||height<1||width>1024||height>1024||pixels.length!=width*height)
@@ -85,6 +108,7 @@ public final class AutoRetouch {
         return new AutoRetouch(exposure,shadow,highlight,contrast,vivid,denoise,clarity,rg,gg,bg,plus);
     }
     private AutoRetouch(int exp,int shadow,int highlight,int cont,int vivid,int noise,int sharp,float rg,float gg,float bg,boolean plus){
+        smart=null;smartStyle=backlit=lowLight=false;recovery=0;
         vividStyle=plus;
         exposure=exp;shadows=shadow;highlights=highlight;contrast=cont;vibrance=vivid;denoise=noise;clarity=sharp;
         redGain=rg;greenGain=gg;blueGain=bg;
@@ -121,7 +145,7 @@ public final class AutoRetouch {
         }
     }
     public boolean adjustsColor(){return Math.max(Math.abs(redGain-1),Math.max(Math.abs(greenGain-1),Math.abs(blueGain-1)))>.005f;}
-    String cacheKey(){return (vividStyle?"vivid1:":"retouch1:")+exposure+","+shadows+","+highlights+","+contrast+","+vibrance+
+    String cacheKey(){if(smart!=null)return smart.key+":"+vibrance+","+redGain+","+greenGain+","+blueGain+"|";return (vividStyle?"vivid1:":"retouch1:")+exposure+","+shadows+","+highlights+","+contrast+","+vibrance+
         ","+denoise+","+clarity+","+redGain+","+greenGain+","+blueGain+(vividStyle?":"+java.util.Arrays.hashCode(tone):"")+"|";}
     // Integral sums make local contrast independent of tile size. Transparent samples do not vote.
     private static final class Local {
@@ -148,6 +172,7 @@ public final class AutoRetouch {
     }
     // Caller supplies the halo for the selected style.
     int[] render(int[] src,int w,int h,int left,int top,int cw,int ch){
+        if(smart!=null)return smart.render(src,w,h,left,top,cw,ch,this);
         int[] out=new int[cw*ch];
         Local local=vividStyle&&clarity>0?new Local(src,w,h):null;
         for(int y=top,k=0;y<top+ch;y++)for(int x=left;x<left+cw;x++,k++){
