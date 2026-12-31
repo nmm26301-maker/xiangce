@@ -19,4 +19,5 @@ with zipfile.ZipFile(apk) as z,zipfile.ZipFile(aar) as s:
         for so in ("libonnxruntime.so","libonnxruntime4j_jni.so"):
             assert z.getinfo("lib/"+abi+"/"+so).compress_type==zipfile.ZIP_STORED
     assert "assets/local-ai-licenses/MODEL-SOURCES.txt" in z.namelist()
+    assert "assets/hd-repair-licenses/MODEL-SOURCES.txt" in z.namelist()
 print("APK contains exact AAR models, all native ABIs and Android AI entry.")
