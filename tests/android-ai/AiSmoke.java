@@ -662,7 +662,7 @@ public final class AiSmoke extends Instrumentation {
             for(int n=0;n<500&&(Boolean)member(page,"busy");n++){Thread.sleep(60);waitForIdleSync();}
             String log=((android.widget.TextView)member(page,"log")).getText().toString();
             require(!(Boolean)member(page,"busy")&&!prefs.contains("aiQueueV1"),"batch incomplete "+log);
-            if(auto)require(log.contains("自动修图 · 智能"),"auto batch "+log);
+            if(auto)require(log.contains("自动修图 · 强效"),"auto batch "+log);
             ContentResolver cr=c.getContentResolver();
             Uri table=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             int count=0;int[][] results=new int[3][];
@@ -781,7 +781,7 @@ public final class AiSmoke extends Instrumentation {
         Bitmap b=Bitmap.createBitmap(raw,w,h,Bitmap.Config.ARGB_8888);
         try{
             try(FileOutputStream o=new FileOutputStream(f)){b.compress(Bitmap.CompressFormat.PNG,100,o);}
-            Upscaler.Options opts=Upscaler.Options.smartRetouch();
+            Upscaler.Options opts=Upscaler.Options.strongRetouch();
             Upscaler.StreamResult result=sdk.enhanceToPng(c.getContentResolver(),Uri.fromFile(f),dst,opts,null);
             require(result.adjustments.denoise>=60&&result.adjustments.recovery==0,"native resolution noise detection");
             Bitmap rendered=BitmapFactory.decodeFile(dst.getPath());
@@ -790,7 +790,7 @@ public final class AiSmoke extends Instrumentation {
                 rendered.getPixels(region,0,pw,part.left,part.top,pw,ph);
                 require(Arrays.equals(region,pixels(part.after)),"large preview parity");
             }finally{rendered.recycle();}
-            android.util.Log.i("FlipYearAiSmoke","SMART_NOISE_PASS original scale, no inverse filter, 984x326 preview and export parity");
+            android.util.Log.i("FlipYearAiSmoke","STRONG_NOISE_PASS original scale, no inverse filter, 984x326 preview and export parity");
         }finally{b.recycle();f.delete();dst.delete();}
     }
     private void retouchUi(Upscaler sdk)throws Exception{
@@ -805,7 +805,9 @@ public final class AiSmoke extends Instrumentation {
         input.setPixels(raw,0,w,0,0,w,h);
         try(FileOutputStream out=new FileOutputStream(src)){input.compress(Bitmap.CompressFormat.PNG,100,out);}
         byte[] original=java.nio.file.Files.readAllBytes(src.toPath());
-        Upscaler.Options opts=Upscaler.Options.smartRetouch();
+        Upscaler.Options opts=Upscaler.Options.strongRetouch();
+        Upscaler.Result smart=sdk.enhance(input,Upscaler.Options.smartRetouch(),null);
+        int[] smartPixels=pixels(smart.bitmap);smart.bitmap.recycle();
         Upscaler.Result vivid=sdk.enhance(input,Upscaler.Options.vividRetouch(),null);
         int[] vividPixels=pixels(vivid.bitmap);vivid.bitmap.recycle();
         Upscaler.Result natural=sdk.enhance(input,Upscaler.Options.autoRetouch(),null);
@@ -816,7 +818,7 @@ public final class AiSmoke extends Instrumentation {
         Upscaler.Result zero=sdk.enhance(input,opts.withStrength(0),null);
         Upscaler.Result masked=sdk.enhance(input,opts.withSelection(new Selection(.25f,.25f,.75f,.75f,true,0)),null);
         int[] expected=pixels(full.bitmap),protectedPixels=pixels(masked.bitmap);
-        require(!Arrays.equals(expected,baseline)&&full.adjustments.smartStyle&&sdk.modelLoadCount()==loads&&Arrays.equals(raw,pixels(zero.bitmap)),"retouch settings");
+        require(!Arrays.equals(expected,baseline)&&full.adjustments.strongStyle&&!Arrays.equals(expected,smartPixels)&&sdk.modelLoadCount()==loads&&Arrays.equals(raw,pixels(zero.bitmap)),"retouch settings");
         long gain=0;
         for(int i=0;i<raw.length;i++){
             int x=i%w,y=i/w;
@@ -837,30 +839,30 @@ public final class AiSmoke extends Instrumentation {
         try{
             for(int i=0;i<300&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
             Upscaler.StreamResult r=(Upscaler.StreamResult)member(page,"streamedResult");
-            require(r!=null&&r.model==Upscaler.Model.RETOUCH_SMART&&r.adjustments.smartStyle&&r.width==w&&r.height==h,
+            require(r!=null&&r.model==Upscaler.Model.RETOUCH_STRONG&&r.adjustments.strongStyle&&r.width==w&&r.height==h,
                 "auto start "+((android.widget.TextView)member(page,"status")).getText());
             Bitmap png=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
             require(Arrays.equals(expected,pixels(png)),"retouch stream parity");png.recycle();
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
-            Thread.sleep(2200);waitForIdleSync();
+            Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.2-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.17.3-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             for(int i=0;i<3;i++){
                 runOnMainSync(()->((android.view.View)member(page,"compare")).performClick());waitForIdleSync();
                 require((Boolean)member(page,"split")== (i==2)&&(Boolean)member(page,"showingResult")== (i!=1),"compare toggle");
             }
-            for(int pass=0;pass<3;pass++){
-                final int style=(pass+1)%3;
+            for(int pass=0;pass<4;pass++){
+                final int style=(pass+1)%4;
                 runOnMainSync(()->((android.widget.Button[])member(page,"styles"))[style].performClick());
                 for(int i=0;i<300&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
                 Upscaler.StreamResult switched=(Upscaler.StreamResult)member(page,"streamedResult");
-                require(switched!=null&&switched.adjustments.vividStyle==(pass==1)&&switched.adjustments.smartStyle==(pass==2),"style toggle");
+                require(switched!=null&&switched.adjustments.vividStyle==(pass==2)&&switched.adjustments.smartStyle==(pass==0)&&switched.adjustments.strongStyle==(pass==3),"style toggle");
                 Bitmap switchedPng=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
-                require(Arrays.equals(pass==0?baseline:pass==1?vividPixels:expected,pixels(switchedPng)),"style applied on top of old image");switchedPng.recycle();
+                require(Arrays.equals(pass==0?smartPixels:pass==1?baseline:pass==2?vividPixels:expected,pixels(switchedPng)),"style applied on top of old image");switchedPng.recycle();
             }
-            android.util.Log.i("FlipYearAiSmoke","SMART_PASS 160 vs 96 tiles, smart to natural to vivid to smart, pixel exact");
+            android.util.Log.i("FlipYearAiSmoke","STRONG_PASS 160 vs 96 tiles, strong to smart to natural to vivid to strong, pixel exact");
             require(Arrays.equals(original,java.nio.file.Files.readAllBytes(src.toPath())),"original bytes changed");
             android.util.Log.i("FlipYearAiSmoke","RETOUCH_PASS one click, original bytes, exposure, mask, strength, preview, stream parity and compare");
         }finally{runOnMainSync(page::finish);src.delete();}

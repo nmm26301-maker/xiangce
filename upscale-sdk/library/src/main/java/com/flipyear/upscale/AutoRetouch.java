@@ -3,7 +3,7 @@ package com.flipyear.upscale;
 /** A per-image, immutable tonal and detail plan for natural, same-size edits. */
 public final class AutoRetouch {
     /** True for the higher contrast style. Natural mode retains the original curves. */
-    public final boolean vividStyle,smartStyle,backlit,lowLight;
+    public final boolean vividStyle,smartStyle,strongStyle,backlit,lowLight;
     /** Estimated detail recovery on a 0 to 100 scale, not a quality score. */
     public final int recovery;
     private final SmartRetouch smart;
@@ -28,17 +28,20 @@ public final class AutoRetouch {
         return analyze(pixels,width,height,true);
     }
     public static AutoRetouch analyzeSmart(int[] pixels,int width,int height){
-        return analyzeSmart(pixels,width,height,null);
+        return analyzeSmart(pixels,width,height,null,false);
     }
-    static AutoRetouch analyzeSmart(int[] pixels,int width,int height,SmartRetouch.Texture texture){
+    public static AutoRetouch analyzeStrong(int[] pixels,int width,int height){
+        return analyzeSmart(pixels,width,height,null,true);
+    }
+    static AutoRetouch analyzeSmart(int[] pixels,int width,int height,SmartRetouch.Texture texture,boolean strong){
         AutoRetouch vivid=analyzeVivid(pixels,width,height);
         if(texture==null||texture.samples<64){
             texture=new SmartRetouch.Texture();texture.sample(pixels,width,height);
         }
-        return new AutoRetouch(vivid,new SmartRetouch(pixels,texture,vivid.tone));
+        return new AutoRetouch(vivid,new SmartRetouch(pixels,texture,vivid.tone,strong));
     }
     private AutoRetouch(AutoRetouch v,SmartRetouch profile){
-        smart=profile;smartStyle=true;vividStyle=false;
+        smart=profile;strongStyle=profile.strong;smartStyle=!strongStyle;vividStyle=false;
         backlit=smart.backlit;lowLight=smart.lowLight;recovery=smart.restore;
         exposure=Math.round(smart.curve[128]-128);shadows=Math.max(0,Math.round(smart.curve[50]-50));
         highlights=Math.max(0,Math.round(220-smart.curve[220]));contrast=v.contrast;
@@ -108,7 +111,7 @@ public final class AutoRetouch {
         return new AutoRetouch(exposure,shadow,highlight,contrast,vivid,denoise,clarity,rg,gg,bg,plus);
     }
     private AutoRetouch(int exp,int shadow,int highlight,int cont,int vivid,int noise,int sharp,float rg,float gg,float bg,boolean plus){
-        smart=null;smartStyle=backlit=lowLight=false;recovery=0;
+        smart=null;strongStyle=smartStyle=backlit=lowLight=false;recovery=0;
         vividStyle=plus;
         exposure=exp;shadows=shadow;highlights=highlight;contrast=cont;vibrance=vivid;denoise=noise;clarity=sharp;
         redGain=rg;greenGain=gg;blueGain=bg;

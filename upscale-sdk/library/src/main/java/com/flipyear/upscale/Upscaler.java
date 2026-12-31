@@ -21,7 +21,7 @@ public final class Upscaler implements AutoCloseable {
     public enum Model {
         PHOTO("realesrgan-x4plus"), ANIME("realesrgan-x4plus-anime"),
         FAST_PHOTO("realesr-general-x4v3"), GENTLE_PHOTO("realesr-general-wdn-x4v3"),
-        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID(""), RETOUCH_SMART("");
+        DENOISE("ffdnet-color-clip"), PORTRAIT("realesr-general-wdn-x4v3"), AUTO_SELECT(""), AUTO_RETOUCH(""), RETOUCH_VIVID(""), RETOUCH_SMART(""), RETOUCH_STRONG("");
         final String asset;
         Model(String asset) { this.asset = asset; }
     }
@@ -48,7 +48,7 @@ public final class Upscaler implements AutoCloseable {
         }
         private Options(Model model, Backend backend, int scale, int tileSize, int threads, long maxOutputPixels, int noiseSigma, int strength,java.util.List<Selection> areas,AutoRetouch plan) {
             this.plan=plan;
-            if((model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART)&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
+            if((model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART||model==Model.RETOUCH_STRONG)&&scale!=1)throw new IllegalArgumentException("Auto retouch requires original size");
             this.selections=areas;
             this.selection=areas.isEmpty()?null:areas.get(0);
             this.strength=DetailBlend.checked(strength);
@@ -68,7 +68,9 @@ public final class Upscaler implements AutoCloseable {
         /** Stronger same-size retouch with adaptive tone and local contrast. */
         public static Options vividRetouch(){return new Options(Model.RETOUCH_VIVID,Backend.CPU,1,160,1,64_000_000L);}
         public static Options smartRetouch(){return new Options(Model.RETOUCH_SMART,Backend.CPU,1,160,1,64_000_000L);}
-        private boolean retouch(){return model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART;}
+        /** Same-size strong tone, colour and local detail. */
+        public static Options strongRetouch(){return new Options(Model.RETOUCH_STRONG,Backend.CPU,1,160,1,64_000_000L);}
+        private boolean retouch(){return model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART||model==Model.RETOUCH_STRONG;}
         private Options measured(AutoRetouch plan){
             return new Options(model,Backend.CPU,1,tileSize,threads,maxOutputPixels,noiseSigma,strength,selections,plan);
         }
@@ -344,7 +346,7 @@ public final class Upscaler implements AutoCloseable {
         }
         if(opt.outWidth<1||opt.outHeight<1)throw new IOException("Cannot analyze input");
         SmartRetouch.Texture texture=null;
-        if(style==Model.RETOUCH_SMART&&Math.max(opt.outWidth,opt.outHeight)>768){
+        if((style==Model.RETOUCH_SMART||style==Model.RETOUCH_STRONG)&&Math.max(opt.outWidth,opt.outHeight)>768){
             try(java.io.InputStream source=resolver.openInputStream(uri)){
                 android.graphics.BitmapRegionDecoder decoder=android.graphics.BitmapRegionDecoder.newInstance(source,false);
                 if(decoder!=null)try{texture=texture(null,decoder,opt.outWidth,opt.outHeight);}finally{decoder.recycle();}
@@ -378,7 +380,7 @@ public final class Upscaler implements AutoCloseable {
     }
     private AutoRetouch measure(Bitmap input,Model style){
         int w=input.getWidth(),h=input.getHeight();
-        return measure(input,style,style==Model.RETOUCH_SMART&&Math.max(w,h)>768?texture(input,null,w,h):null);
+        return measure(input,style,(style==Model.RETOUCH_SMART||style==Model.RETOUCH_STRONG)&&Math.max(w,h)>768?texture(input,null,w,h):null);
     }
     private AutoRetouch measure(Bitmap input,Model style,SmartRetouch.Texture texture){
         checkCancellation();
@@ -388,11 +390,11 @@ public final class Upscaler implements AutoCloseable {
         try{
             w=sample.getWidth();h=sample.getHeight();
             int[] pixels=new int[w*h];sample.getPixels(pixels,0,w,0,0,w,h);
-            if(style==Model.RETOUCH_SMART)return AutoRetouch.analyzeSmart(pixels,w,h,texture);
+            if(style==Model.RETOUCH_SMART||style==Model.RETOUCH_STRONG)return AutoRetouch.analyzeSmart(pixels,w,h,texture,style==Model.RETOUCH_STRONG);
             return style==Model.RETOUCH_VIVID?AutoRetouch.analyzeVivid(pixels,w,h):AutoRetouch.analyze(pixels,w,h);
         }finally{if(sample!=input)sample.recycle();}
     }
-    static int padding(Model model){return model==Model.RETOUCH_SMART?SmartRetouch.RADIUS:model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
+    static int padding(Model model){return model==Model.RETOUCH_STRONG?SmartRetouch.STRONG_RADIUS:model==Model.RETOUCH_SMART?SmartRetouch.RADIUS:model==Model.RETOUCH_VIVID?AutoRetouch.RADIUS:model==Model.AUTO_RETOUCH?1:model==Model.DENOISE?28:(model==Model.FAST_PHOTO||model==Model.GENTLE_PHOTO||model==Model.PORTRAIT?36:24);}
     private void checkCancellation() {
         if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("Enhancement cancelled");
     }

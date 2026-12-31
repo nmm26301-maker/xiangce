@@ -33,24 +33,25 @@ public final class AiUpscaleActivity extends Activity {
     static final String AUTO="autoRetouch";
     private Button quick,quickSave;
     private LinearLayout styleRow;
-    private final Button[] styles=new Button[3];
-    private static final String[] styleLabels={"智能","自然","通透"};
-    private static final int[] styleModels={9,7,8};
-    private int currentStyle(){return plan()==null||plan().smartStyle?0:plan().vividStyle?2:1;}
+    private final Button[] styles=new Button[4];
+    private static final String[] styleLabels={"强效","智能","自然","通透"};
+    private static final int[] styleModels={10,9,7,8};
+    private int currentStyle(){return plan()==null||plan().strongStyle?0:plan().smartStyle?1:plan().vividStyle?3:2;}
     private TextView report,headingTitle;
     private boolean split;
-    private static boolean retouch(Upscaler.Model m){return m==Upscaler.Model.AUTO_RETOUCH||m==Upscaler.Model.RETOUCH_VIVID||m==Upscaler.Model.RETOUCH_SMART;}
+    private static boolean retouch(Upscaler.Model m){return m==Upscaler.Model.AUTO_RETOUCH||m==Upscaler.Model.RETOUCH_VIVID||m==Upscaler.Model.RETOUCH_SMART||m==Upscaler.Model.RETOUCH_STRONG;}
     private boolean autoMode(){return retouch(selectedModel());}
     private AutoRetouch plan(){return streamedResult!=null?streamedResult.adjustments:result!=null?result.adjustments:null;}
     static String adjustments(AutoRetouch p){
         if(p==null)return "";
         java.util.List<String> edits=new java.util.ArrayList<>();
-        if(p.smartStyle){
+        if(p.smartStyle||p.strongStyle){
             if(p.backlit)edits.add("逆光补偿");
             else if(p.lowLight)edits.add("暗光提亮");
             else if(p.exposure>3)edits.add("提亮中间调");
             else if(p.exposure< -3)edits.add("平衡曝光");
             if(p.denoise>0)edits.add("降噪");
+            if(p.strongStyle&&p.contrast>0)edits.add("增强层次");
             if(p.recovery>=25)edits.add("轻度去模糊");
             else if(p.clarity>0)edits.add("增强细节");
             if(p.adjustsColor())edits.add("校正偏色");
@@ -69,7 +70,7 @@ public final class AiUpscaleActivity extends Activity {
     }
     private void autoStart(){
         if(!loaded||working||saving)return;
-        runStyle(plan()!=null?currentStyle():selectedModel()==Upscaler.Model.AUTO_RETOUCH?1:selectedModel()==Upscaler.Model.RETOUCH_VIVID?2:0);
+        runStyle(plan()!=null?currentStyle():selectedModel()==Upscaler.Model.AUTO_RETOUCH?2:selectedModel()==Upscaler.Model.RETOUCH_VIVID?3:selectedModel()==Upscaler.Model.RETOUCH_SMART?1:0);
     }
     private void runStyle(int style){
         if(!loaded||working||saving)return;
@@ -237,7 +238,7 @@ public final class AiUpscaleActivity extends Activity {
         });
         root.addView(editArea);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
-        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 自然","自动修图 · 通透","自动修图 · 智能"});
+        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 自然","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效"});
         strength=new StrengthControl(this,100,value->{
             if(hasResult()&&!working&&!saving){
                 boolean matches=value==resultStrength&&sameArea();
@@ -368,6 +369,7 @@ public final class AiUpscaleActivity extends Activity {
             case 7:return Upscaler.Model.AUTO_RETOUCH;
             case 8:return Upscaler.Model.RETOUCH_VIVID;
             case 9:return Upscaler.Model.RETOUCH_SMART;
+            case 10:return Upscaler.Model.RETOUCH_STRONG;
             default:return Upscaler.Model.FAST_PHOTO;
         }
     }
@@ -375,7 +377,7 @@ public final class AiUpscaleActivity extends Activity {
         switch(m){
             case FAST_PHOTO:return "快速照片";case GENTLE_PHOTO:return "柔和修复";
             case ANIME:return "动漫插画";case DENOISE:return "独立降噪";case PORTRAIT:return "人像细节";
-            case AUTO_RETOUCH:return "自动修图 · 自然";case RETOUCH_VIVID:return "自动修图 · 通透";case RETOUCH_SMART:return "自动修图 · 智能";case PHOTO:return "精细照片";default:return "自动选择";
+            case AUTO_RETOUCH:return "自动修图 · 自然";case RETOUCH_VIVID:return "自动修图 · 通透";case RETOUCH_SMART:return "自动修图 · 智能";case RETOUCH_STRONG:return "自动修图 · 强效";case PHOTO:return "精细照片";default:return "自动选择";
         }
     }
     private void trial(){

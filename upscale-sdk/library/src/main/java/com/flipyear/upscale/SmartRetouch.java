@@ -2,7 +2,8 @@ package com.flipyear.upscale;
 
 /** Full-resolution texture estimates plus a per-photo tone curve. No Android dependencies. */
 final class SmartRetouch {
-    static final int RADIUS=6;
+    static final int RADIUS=6,STRONG_RADIUS=10;
+    final boolean strong;
     private static int luma(int p){return (54*((p>>>16)&255)+183*((p>>>8)&255)+19*(p&255)+128)>>8;}
     private static float bound(float f,float lo,float hi){return Math.min(hi,Math.max(lo,f));}
     private static float unit(float f){return bound(f,0,1);}
@@ -38,9 +39,11 @@ final class SmartRetouch {
     final int noise,colourNoise,restore,lift,roll;
     final boolean backlit,lowLight;
     final float[] curve=new float[256];
+    final float[] normal;
     final float saturation;
     final String key;
-    SmartRetouch(int[] pixels,Texture t,float[] vivid){
+    SmartRetouch(int[] pixels,Texture t,float[] vivid,boolean strong){
+        this.strong=strong;
         int[] hist=new int[256];int n=0;
         for(int p:pixels)if((p>>>24)>=224){hist[luma(p)]++;n++;}
         int lo=percentile(hist,n,5),hi=percentile(hist,n,95),mid=percentile(hist,n,50);
@@ -49,7 +52,7 @@ final class SmartRetouch {
         noise=Math.min(30,sigma);
         colourNoise=t.samples<64?0:Math.min(36,Math.round(percentile(t.chroma,t.samples,50)/1.43f));
         int peak=t.edges<Math.max(20,t.samples/1500)?75:percentile(t.edge,t.edges,50);
-        float softness=unit((51-peak)/12f);
+        float softness=strong?unit((58-peak)/15f):unit((51-peak)/12f);
         restore=Math.round(100*softness*unit((6-noise)/5f));
         backlit=n>=32&&lo<62&&hi>=202&&q25<96&&(q75>151||hi>230);
         lowLight=n>=32&&mid<95&&q75<146;
@@ -58,7 +61,7 @@ final class SmartRetouch {
         roll=Math.round(bright*(backlit?13:6));
         float texture=unit((hi-lo-4f*noise-9)/32f);
         float clean=unit((9-noise)/7f);
-        saturation=(.58f+.42f*clean)*texture;
+        saturation=(strong?.96f+.51f*clean:.58f+.42f*clean)*texture;
         for(int k=0;k<=255;k++){
             float f=k/255f;
             float v=vivid[k];
@@ -79,9 +82,75 @@ final class SmartRetouch {
             if(n<32||hi-lo<6)target=k;
             curve[k]=bound(k==0?0:Math.max(curve[k-1]+.35f,target),0,255-(255-k)*.35f);
         }
-        key="smart1:"+noise+","+colourNoise+","+restore+","+java.util.Arrays.hashCode(curve)+","+saturation;
+        normal=strong?curve.clone():null;
+        if(strong&&n>=32&&hi-lo>=6)expand(hist,n,lo,mid,hi,texture,clean);
+        key=(strong?"strong1:"+java.util.Arrays.hashCode(normal)+":":"smart1:")+noise+","+colourNoise+","+restore+","+java.util.Arrays.hashCode(curve)+","+saturation;
     }
 
+    // Blend a contrast-limited luminance distribution with the original scene analysis.
+    private void expand(int[] hist,int n,int lo,int mid,int hi,float texture,float clean){
+        float[] density=new float[256];
+        float mass=0;
+        for(int k=0;k<256;k++){
+            float sum=0;
+            for(int j=Math.max(0,k-8);j<=Math.min(k+8,255);j++)sum+=(9-Math.abs(j-k))*hist[j];
+            density[k]=Math.min(sum/(81*n),(.007f+.006f*clean));
+            mass+=density[k];
+        }
+        float rank=0,prev=0;
+        float haze=unit((209-hi+lo)/122f);
+        float night=unit((126-mid)/87f);
+        for(int k=0;k<256;k++){
+            float scaled=unit((rank+.5f*density[k])/mass);rank+=density[k];
+            float v=curve[k],u=v/255f;
+            float toe=unit(k/30f)*unit((255-k)/30f);
+            float impact=(.15f+.32f*haze)*texture*(.63f+.37f*clean);
+            float target=v+(scaled*255-v)*impact*toe;
+            // A mild S-curve increases midtone contrast without moving black or white.
+            float bell=4*u*(1-u);
+            target+=.23f*(v-127)*bell*texture;
+            float light=unit(k/43f)*unit((230-k)/128f);
+            float lift=(11+night*11+(backlit?11:0))*light;
+            target+=lift*(.46f+.54f*texture);
+            if(backlit||lowLight)target=Math.max(target,v+light*(backlit?15:10)*texture);
+            if(mid>171)target-=unit((mid-171)/55f)*bell*17;
+            float protect=unit((k-154)/78f);
+            target=target+(v-target)*protect*.91f;
+            if(target>v)target=v+(target-v)*(.72f+.28f*clean);
+            if(k==0||k==255)target=k;
+            curve[k]=prev=bound(target,k==0?0:prev+.30f,255-(255-k)*.30f);
+        }
+    }
+
+    // Integral sums over the padded source, never over neighbouring output tiles.
+    // Use variance to avoid amplifying a flat noisy area or outlining a hard edge.
+    private static final class Contrast {
+        final int w,h,stride;
+        final long[] square;
+        final int[] sum;
+        Contrast(float[] src,int w,int h){
+            this.w=w;this.h=h;stride=w+1;
+            sum=new int[stride*(h+1)];square=new long[sum.length];
+            for(int y=0;y<h;y++){
+                int s=0,q=0;
+                for(int x=0;x<w;x++){
+                    int i=y*w+x,t=(y+1)*stride+x+1,v=(int)src[i];
+                    s+=v;q+=v*v;
+                    sum[t]=s+sum[t-stride];square[t]=q+square[t-stride];
+                }
+            }
+        }
+        float detail(int x,int y,float value,int noise,int radius){
+            int l=Math.max(0,x-radius),r=Math.min(w,x+radius+1),t=Math.max(0,y-radius),b=Math.min(h,y+radius+1);
+            int a=t*stride+l,c=t*stride+r,d=b*stride+l,e=b*stride+r;
+            float inv=1f/((r-l)*(b-t));
+            float mean=(sum[e]-sum[d]-sum[c]+sum[a])*inv;
+            float variance=(square[e]-square[d]-square[c]+square[a])*inv-mean*mean;
+            float signal=Math.max(0,variance-1.30f*noise*noise);
+            float gate=signal/(signal+12+noise*noise)*850/(850+signal);
+            return bound((value-mean)*gate,-13,13);
+        }
+    }
     private static int channel(float c){return Math.round(bound(c,0,255));}
     // One pass of the separable binomial kernel approximates a small optical blur.
     private static void blur(float[] src,float[] work,float[] out,int w,int h){
@@ -104,13 +173,14 @@ final class SmartRetouch {
             y0[i]=luma(src[i]);if((src[i]>>>24)!=255)opaque=false;
         }
         blur(y0,tmp,soft,w,h);
+        Contrast surround=strong?new Contrast(y0,w,h):null;
         float[] estimate=null;
         if(restore>0){
             estimate=new float[size];
             float[] next=new float[size];
             for(int i=0;i<size;i++)estimate[i]=y0[i]+(y0[i]-soft[i]);
-            // Limited inverse filtering. The estimate is pulled toward the observed image twice.
-            for(int j=0;j<2;j++){
+            // Limited inverse filtering. The estimate is pulled toward the observed image on each pass.
+            for(int j=0;j<(strong?4:2);j++){
                 blur(estimate,tmp,next,w,h);
                 for(int i=0;i<size;i++)estimate[i]+=y0[i]-next[i];
             }
@@ -125,7 +195,7 @@ final class SmartRetouch {
             float low=L,high=L;
             boolean clear=true;
             // Gate the filter at hard edges; restrict the recovered signal to local extrema.
-            int rad=opaque?2:RADIUS;
+            int rad=opaque?2:strong?STRONG_RADIUS:RADIUS;
             for(int row=Math.max(0,y-rad);row<=Math.min(h-1,y+rad);row++)
               for(int col=Math.max(0,x-rad);col<=Math.min(w-1,x+rad);col++){
                 int j=row*w+col;
@@ -159,7 +229,8 @@ final class SmartRetouch {
                 float residual=L-soft[i];
                 float restoration=estimate==null?0:estimate[i]-L;
                 float sharp=residual*(.43f-.42f*noiseMix)*(1-amount)+restoration*amount;
-                float limit=6+amount*26;
+                if(strong)sharp=sharp*1.42f+residual*.28f*(1-noiseMix);
+                float limit=strong?11+amount*27:6+amount*26;
                 detail=bound(bound(sharp,-limit,limit)*structure,low-L,high-L);
             }
             r*=plan.redGain;g*=plan.greenGain;b*=plan.blueGain;
@@ -168,10 +239,34 @@ final class SmartRetouch {
             float mapped=l==255?curve[255]:curve[l]+(lum-l)*(curve[l+1]-curve[l]);
             float mx=Math.max(r,Math.max(g,b)),mn=Math.min(r,Math.min(g,b));
             float skin=r>g&&g>b&&r-b>14&&r-g<1.8f*(g-b)+12?.58f:1;
+            float warm=0;
+            if(strong){
+                // Continuous warm-colour protection, not a face or identity classifier.
+                warm=unit((r-b-6)/29)*unit((r-g+3)/21)*unit((g-b+14)/24)*unit((175-(r-b))/70);
+                float typical=l==255?normal[255]:normal[l]+(lum-l)*(normal[l+1]-normal[l]);
+                float guard=Math.max(warm*.82f,unit((mx-mn-58)/62)*.62f);
+                mapped+=(typical-mapped)*guard;
+                detail*=1-.52f*warm;
+            }
+            if(strong&&clear){
+                float fine=surround.detail(x,y,baseLum,noise,3);
+                float broad=surround.detail(x,y,baseLum,noise,STRONG_RADIUS);
+                float extra=(fine*.42f+broad*.86f)*(1-.79f*noiseMix);
+                detail=bound(detail+extra*(1-.72f*warm),low-L,high-L);
+            }
             mapped=bound(mapped+detail*(skin+.4f*(1-skin))*unit(Math.min(mapped,255-mapped)/15),0,255);
             float sat=1+plan.vibrance*.01f*unit(1-(mx-mn)/212)*skin;
             float brighten=unit((mapped-lum)/Math.max(40,lum));
             sat+=brighten*(noiseMix>0?.35f:.50f)*unit((mx-mn)/35)*skin;
+            if(strong){
+                float toneGuard=unit(Math.min(mapped,255-mapped)/37f);
+                float colour=unit((mx-mn-3)/24f)*unit((181-mx+mn)/121f);
+                sat+=colour*toneGuard*(.34f-.19f*noiseMix)*skin;
+                sat=1+(sat-1)*(.58f+.42f*toneGuard)*(1-.64f*warm);
+                // Compress colour near a gamut boundary instead of clipping a single channel.
+                float room=Math.min(mx>lum?(255-mapped)/(mx-lum):20,lum>mn?mapped/(lum-mn):20);
+                if(room>1&&sat>1) sat=1+(sat-1)*unit((room-1)/(.30f+sat-1));
+            }
             if(mx>lum)sat=Math.min(sat,(255-mapped)/(mx-lum));
             if(lum>mn)sat=Math.min(sat,mapped/(lum-mn));
             out[k]=(p&0xff000000)|(channel(mapped+(r-lum)*sat)<<16)|(channel(mapped+(g-lum)*sat)<<8)|channel(mapped+(b-lum)*sat);
