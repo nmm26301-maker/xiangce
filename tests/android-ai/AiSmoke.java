@@ -858,14 +858,29 @@ public final class AiSmoke extends Instrumentation {
         int[] hdPixels=pixels(twice.bitmap);twice.bitmap.recycle();
         Upscaler.Result plain=sdk.enhance(input,hd.withStrength(0),null);
         int[] linear=pixels(plain.bitmap);plain.bitmap.recycle();
-        int maxShift=0;
+        int maxShift=0,maxTint=0;
         for(int k=0;k<linear.length;k++){
             int a=hdPixels[k],b=linear[k],red=(a>>16&255)-(b>>16&255);
-            if(red!=(a>>8&255)-(b>>8&255)||red!=(a&255)-(b&255))throw new AssertionError("hue drift");
+            int green=(a>>8&255)-(b>>8&255),blue=(a&255)-(b&255);
+            maxTint=Math.max(maxTint,Math.max(Math.abs(red-blue),Math.abs(red-green)));
+            maxShift=Math.max(maxShift,Math.max(Math.abs(blue),Math.abs(green)));
             maxShift=Math.max(maxShift,Math.abs(red));
         }
-        require(maxShift>0&&maxShift<=14&&modelCount==sdk.modelLoadCount(),"tone bounds");
-        android.util.Log.i("FlipYearAiSmoke","NATURAL_PASS 2x ms="+elapsed+" maxShift="+maxShift+" unchanged chroma="+linear.length);
+        require(maxShift>0&&maxShift<=28&&maxTint<=14&&modelCount==sdk.modelLoadCount(),"tone bounds");
+        Bitmap chart=Bitmap.createBitmap(80,48,Bitmap.Config.ARGB_8888);
+        chart.eraseColor(0xffddb39a);
+        for(int j=0;j<48;j++)for(int i=0;i<32;i++)chart.setPixel(i,j,i<16?0xff151515:0xffbcbcbc);
+        Upscaler.Result sample=sdk.enhance(chart,Upscaler.Options.naturalHd(1),null);
+        for(int i:new int[]{8,24}){
+            int pixel=sample.bitmap.getPixel(i,24);
+            require((pixel>>16&255)==(pixel>>8&255)&&(pixel&255)==(pixel>>8&255),"neutral drift");
+            require(Math.abs((pixel&255)-(chart.getPixel(i,24)&255))<=6,"neutral lift");
+        }
+        int tone=sample.bitmap.getPixel(58,24);
+        int gap=(tone>>16&255)-(tone&255);
+        require(gap>=53&&gap<67,"warm cast limit");
+        sample.bitmap.recycle();chart.recycle();
+        android.util.Log.i("FlipYearAiSmoke","NATURAL_PASS 2x ms="+elapsed+" maxShift="+maxShift+" maxTint="+maxTint);
         try(Upscaler.Preview patch=sdk.preview(c.getContentResolver(),Uri.fromFile(src),.5f,.5f,hd)){
             int[] changed=pixels(patch.after);patch.setStrength(0);
             require(!Arrays.equals(changed,pixels(patch.after)),"HD patch strength");

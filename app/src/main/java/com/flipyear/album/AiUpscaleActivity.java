@@ -259,7 +259,7 @@ public final class AiUpscaleActivity extends Activity {
         });
         root.addView(editArea);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
-        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 柔和","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效","AI 重建 · 旧版精修","自然精修 · 保留原色"});
+        addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 柔和","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效","AI 重建 · 旧版精修","自然精修 · 柔和光色"});
         strength=new StrengthControl(this,100,value->{
             if(hasResult()&&!working&&!saving){
                 boolean matches=value==resultStrength&&sameArea();
@@ -268,7 +268,7 @@ public final class AiUpscaleActivity extends Activity {
             }
         });
         strength.allow(false);root.addView(strength);
-        root.addView(text("自然精修保留肤色和发色，可选原尺寸、2 倍或 4 倍。重建档可能改变纹理。",13));
+        root.addView(text("自然精修轻调肤色与发丝细节，可选原尺寸、2 倍或 4 倍。重建档可能改变纹理。",13));
         addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍"});
         noiseField=new LinearLayout(this);noiseField.setOrientation(LinearLayout.VERTICAL);
         noise=new Spinner(this);
@@ -515,9 +515,9 @@ public final class AiUpscaleActivity extends Activity {
         quick.setText(working?"停止":plan()==null?(autoMode()?"开始修图":"自然精修"):"重新修图");quick.setEnabled(idle||(working&&!cancel));
         quickSave.setVisibility(plan()!=null?View.VISIBLE:View.GONE);quickSave.setEnabled(idle&&current&&hasResult());quickSave.setAlpha(quickSave.isEnabled()?1:.45f);
         report.setVisibility((working&&autoMode())||plan()!=null||(getIntent().getBooleanExtra(AUTO,false)&&!working&&!hasResult())?View.VISIBLE:View.GONE);
-        if(working&&autoMode())report.setText(cancel?"正在停止…":selectedModel()==Upscaler.Model.RETOUCH_FINE?"正在保留原色、细化边缘…":hd()?"正在重建纹理，可能需要几分钟":"正在分析明暗、色彩和噪点…");
+        if(working&&autoMode())report.setText(cancel?"正在停止…":selectedModel()==Upscaler.Model.RETOUCH_FINE?"正在调整光色、细化纹理…":hd()?"正在重建纹理，可能需要几分钟":"正在分析明暗、色彩和噪点…");
         else if(saving)report.setText("正在另存副本…");
-        else if(plan()!=null)report.setText(!current?"选区或强度已变化，请重新修图":resultStrength==0?"强度为 0，保留原图":hdResult()?((resultSelection.length==0?"全图":"选区")+(rendered()==Upscaler.Model.RETOUCH_FINE?"精修":"重建")+" · "+(streamedResult!=null?streamedResult.scale:result.scale)+" 倍 · "+(rendered()==Upscaler.Model.RETOUCH_FINE?"保留原色 · 细化边缘":adjustments(plan()))):adjustments(plan()));
+        else if(plan()!=null)report.setText(!current?"选区或强度已变化，请重新修图":resultStrength==0?"强度为 0，保留原图":hdResult()?((resultSelection.length==0?"全图":"选区")+(rendered()==Upscaler.Model.RETOUCH_FINE?"精修":"重建")+" · "+(streamedResult!=null?streamedResult.scale:result.scale)+" 倍 · "+(rendered()==Upscaler.Model.RETOUCH_FINE?"柔和光色 · 细化纹理":adjustments(plan()))):adjustments(plan()));
         else report.setText(status.getText());
         enlarge.setEnabled(idle);enlarge.setVisibility(plan()!=null&&!current?View.GONE:View.VISIBLE);
         detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&current&&hasResult());

@@ -131,7 +131,7 @@ public final class AiBatchActivity extends Activity {
                 begin();
             }
         });
-        mode=spinner(root,"处理类型","快速照片","柔和修复","精细照片","动漫插画","独立降噪","自动选择 · 逐张分析","自动修图 · 柔和","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效","AI 重建 · 旧版精修","自然精修 · 保留原色");
+        mode=spinner(root,"处理类型","快速照片","柔和修复","精细照片","动漫插画","独立降噪","自动选择 · 逐张分析","自动修图 · 柔和","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效","AI 重建 · 旧版精修","自然精修 · 柔和光色");
         strength=new StrengthControl(this,100,null);root.addView(strength);
         root.addView(text("快捷精修默认原尺寸。选自然精修可设 2 倍、4 倍，每张单独分析。",13));
         scale=spinner(root,"输出尺寸","1 倍","2 倍","4 倍");scale.setSelection(0);

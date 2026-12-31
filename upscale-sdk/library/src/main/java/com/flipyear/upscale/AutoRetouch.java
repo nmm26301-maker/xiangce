@@ -29,7 +29,20 @@ public final class AutoRetouch {
         // A dark backdrop or hair is not evidence that the entire portrait is underexposed.
         int shift=p.exposure>0?Math.min(6,Math.round(p.exposure*.15f)):Math.max(-3,Math.round(p.exposure*.1f));
         int contrast=p.clarity==0?0:Math.min(4,2+p.contrast/6);
-        return new AutoRetouch(shift,0,0,contrast,0,0,12,1,1,1,false);
+        int n=0,warm=0,deep=0;
+        long difference=0;
+        for(int argb:pixels){
+            if((argb>>>24)<240)continue;
+            int r=argb>>>16&255,g=argb>>>8&255,b=argb&255;
+            n++;difference+=Math.max(-45,Math.min(45,r-b));
+            if(g<55)deep++;
+            if(r>g+12&&g>b+4&&g-b<46&&r-b<105&&g>88&&r<250)warm++;
+        }
+        // Require a consistent warm bias as well as a sizeable area of warm midtones.
+        float cast=n<64?0:clamp((difference/(float)n-6)/16,0,1)*clamp((warm/(float)n-.05f)/.18f,0,1);
+        float amount= Math.round(cast*16)/16f;
+        int shadow=deep>n*.15f?3:0;
+        return new AutoRetouch(shift,shadow,0,contrast,0,p.denoise,24,1,1+.022f*amount,1+.064f*amount,false);
     }
     public static AutoRetouch analyzeVivid(int[] pixels,int width,int height){
         return analyze(pixels,width,height,true);

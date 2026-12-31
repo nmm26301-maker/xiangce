@@ -72,7 +72,7 @@ public final class Upscaler implements AutoCloseable {
         public static Options strongRetouch(){return new Options(Model.RETOUCH_STRONG,Backend.CPU,1,160,1,64_000_000L);}
         /** Full-frame exposure, colour, local denoising and neural detail restoration. */
         public static Options hdRetouch(int scale){return new Options(Model.RETOUCH_HD,Backend.AUTO,scale,160,4,64_000_000L);}
-        /** Gentle retouch at 1x, 2x or 4x. Preserve chroma and enlarge without neural reconstruction. */
+        /** Gentle retouch at 1x, 2x or 4x. Limit warm casts and enlarge without neural reconstruction. */
         public static Options naturalHd(int scale){return new Options(Model.RETOUCH_FINE,Backend.CPU,scale,160,1,64_000_000L);}
         private boolean retouch(){return model==Model.RETOUCH_FINE||model==Model.RETOUCH_HD||model==Model.AUTO_RETOUCH||model==Model.RETOUCH_VIVID||model==Model.RETOUCH_SMART||model==Model.RETOUCH_STRONG;}
         private Options measured(AutoRetouch plan){
