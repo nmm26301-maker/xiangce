@@ -919,9 +919,20 @@ public final class AiSmoke extends Instrumentation {
         }
         require(Arrays.equals(raw,pixels(input)),"HD input changed");
         input.recycle();
-        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
+        Activity automatic=startActivitySync(new Intent().setClassName(pkg,pkg+".HdRepairActivity")
             .putExtra("source",id).putExtra("autoRetouch",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
+            for(int i=0;i<3000&&member(automatic,"result")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            require(member(automatic,"result")!=null,"automatic editor "+((android.widget.TextView)member(automatic,"status")).getText());
+            require(((android.view.View)member(automatic,"manual")).getVisibility()==android.view.View.GONE,"manual controls expanded");
+            require(((android.view.View)member(automatic,"saveFile")).isEnabled(),"auto save unavailable");
+            require(Arrays.equals(original,java.nio.file.Files.readAllBytes(src.toPath())),"auto modified original");
+        }finally{runOnMainSync(automatic::finish);waitForIdleSync();}
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
+            .putExtra("source",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            for(int i=0;i<400&&!(Boolean)member(page,"loaded");i++){Thread.sleep(40);waitForIdleSync();}
+            runOnMainSync(()->((android.widget.Button[])member(page,"styles"))[6].performClick());
             for(int i=0;i<2400&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
             Upscaler.StreamResult r=(Upscaler.StreamResult)member(page,"streamedResult");
             require(r!=null&&r.model==Upscaler.Model.RETOUCH_AI&&!r.adjustments.strongStyle&&r.width==w*2&&r.height==h*2,
@@ -943,7 +954,7 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.22.1-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.23.0-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             long opened=android.os.SystemClock.elapsedRealtime();
@@ -961,7 +972,7 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
             require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
             Bitmap zoomScreen=getUiAutomation().takeScreenshot();
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.22.1-zoom.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.23.0-zoom.png"))){
                 zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{zoomScreen.recycle();}
             runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();

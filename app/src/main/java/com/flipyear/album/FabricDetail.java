@@ -104,21 +104,32 @@ final class FabricDetail {
     }
     static void run(String model,int[] src,int width,int height,int scale,float amount,int tile,int threads,
                     Sink output,Stop stop)throws Exception{
+        runSelected(model,src,width,height,scale,amount,tile,threads,output,stop,null);
+    }
+    static void runSelected(String model,int[] src,int width,int height,int scale,float amount,int tile,int threads,
+                    Sink output,Stop stop,int[] selected)throws Exception{
         if((scale!=2&&scale!=4)||width<1||height<1||src.length!=width*height||tile<8||tile>256)
             throw new IllegalArgumentException("尺寸无效");
         OrtEnvironment env=OrtEnvironment.getEnvironment();
-        int done=0,count=((width+tile-1)/tile)*((height+tile-1)/tile);
+        int columns=(width+tile-1)/tile;
+        int count=selected==null?columns*((height+tile-1)/tile):selected.length;
+        if(count==0)return;
         try(OrtSession.SessionOptions opt=new OrtSession.SessionOptions()){
             opt.setIntraOpNumThreads(threads);opt.setInterOpNumThreads(1);
             opt.setCPUArenaAllocator(false);
             try(OrtSession session=env.createSession(model,opt)){
-                for(int y=0;y<height;y+=tile)for(int x=0;x<width;x+=tile){
+                for(int index=0;index<count;index++){
+                    int id=selected==null?index:selected[index];
+                    int x=(id%columns)*tile,y=(id/columns)*tile;
                     if(stop.stopped()||Thread.currentThread().isInterrupted())throw new InterruptedException("已停止处理");
-                    int w=Math.min(width-x,tile),h=Math.min(height-y,tile);
+                    int halo=selected==null?0:12;
+                    int right=Math.min(width,x+tile+halo),bottom=Math.min(height,y+tile+halo);
+                    x=Math.max(0,x-halo);y=Math.max(0,y-halo);
+                    int w=right-x,h=bottom-y;
                     int[] pixels=block(env,session,src,width,height,x,y,w,h,scale,amount);
                     protect(src,width,height,pixels,x*scale,y*scale,w*scale,h*scale,scale);
                     threads(src,width,height,pixels,x*scale,y*scale,w*scale,h*scale,scale,amount);
-                    output.write(pixels,x*scale,y*scale,w*scale,h*scale,++done,count);
+                    output.write(pixels,x*scale,y*scale,w*scale,h*scale,index+1,count);
                 }
             }
         }

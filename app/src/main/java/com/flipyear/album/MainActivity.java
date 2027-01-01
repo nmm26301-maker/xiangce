@@ -205,7 +205,7 @@ public final class MainActivity extends Activity {
                 }
                 launchingAi = true;
                 try {
-                    startActivityForResult(new Intent(MainActivity.this, AiUpscaleActivity.class)
+                    startActivityForResult(new Intent(MainActivity.this, retouch?HdRepairActivity.class:AiUpscaleActivity.class)
                         .putExtra(AiUpscaleActivity.AUTO,retouch).putExtra(AiUpscaleActivity.SOURCE, id).putExtra(AiUpscaleActivity.BOOK, book)
                         .putExtra(AiUpscaleActivity.DATE, date).putExtra(AiUpscaleActivity.NAME, name)
                         .putExtra(AiUpscaleActivity.HASH, checksum).putExtra(AiUpscaleActivity.BYTES, bytes),

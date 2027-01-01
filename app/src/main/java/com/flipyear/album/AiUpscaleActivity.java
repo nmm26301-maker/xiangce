@@ -74,8 +74,16 @@ public final class AiUpscaleActivity extends Activity {
         if(p.clarity>0)edits.add("细节增强");
         return edits.isEmpty()?"保留原有色调":android.text.TextUtils.join(" · ",edits);
     }
+    private void openSmart(){
+        if(!loaded||working||saving)return;
+        Intent i=new Intent(this,HdRepairActivity.class);
+        i.putExtra(SOURCE,sourceId).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,name)
+            .putExtra(AUTO,true).putExtra(HASH,hash).putExtra(BYTES,expectedBytes);
+        startActivityForResult(i,HdRepairActivity.REQUEST);
+    }
     private void autoStart(){
         if(!loaded||working||saving)return;
+        if(selection.length==0&&plan()==null&&!autoMode()){openSmart();return;}
         runStyle(plan()!=null?currentStyle():selectedModel()==Upscaler.Model.AUTO_RETOUCH?2:selectedModel()==Upscaler.Model.RETOUCH_VIVID?3:selectedModel()==Upscaler.Model.RETOUCH_SMART?1:selectedModel()==Upscaler.Model.RETOUCH_STRONG?0:selectedModel()==Upscaler.Model.RETOUCH_HD?4:selectedModel()==Upscaler.Model.RETOUCH_FINE?5:6);
     }
     private void runStyle(int style){
@@ -280,13 +288,8 @@ public final class AiUpscaleActivity extends Activity {
             i.putExtra(SOURCE,sourceId).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,name);
             startActivityForResult(i,LocalAiStudioActivity.REQUEST);
         });root.addView(studio);
-        hdRepair=button("AI 精修工作室 · 光影 / 人像 / 高清 / 上色");hdRepair.setEnabled(false);
-        hdRepair.setOnClickListener(v->{
-            if(!loaded||working||saving)return;
-            Intent i=new Intent(this,HdRepairActivity.class);
-            i.putExtra(SOURCE,sourceId).putExtra(BOOK,target).putExtra(DATE,date).putExtra(NAME,name);
-            startActivityForResult(i,HdRepairActivity.REQUEST);
-        });root.addView(hdRepair);
+        hdRepair=button("自动修图 · 根据照片选择模型");hdRepair.setEnabled(false);
+        hdRepair.setOnClickListener(v->openSmart());root.addView(hdRepair);
         model=new Spinner(this);scale=new Spinner(this);sourceMode=new Spinner(this);backend=new Spinner(this);
         addField(root,"处理模型",model,new String[]{"快速照片 · Real-ESRGAN v3","柔和降噪 · 保留更多纹理","精细照片 · Real-ESRGAN x4plus","动漫与插画","独立降噪 · FFDNet","人像细节 · 局部增强","自动选择 · 分析照片特征","自动修图 · 柔和","自动修图 · 通透","自动修图 · 智能","自动修图 · 强效","AI 重建 · 旧版精修","自然精修 · 柔和光色","AI 精修 · 原片细节恢复"});
         strength=new StrengthControl(this,100,value->{
@@ -582,7 +585,7 @@ public final class AiUpscaleActivity extends Activity {
             ((android.graphics.drawable.GradientDrawable)b.getBackground()).setColor(active?0xff22634d:0xffe1ebe3);
         }
         quick.setVisibility(plan()!=null&&current?View.GONE:View.VISIBLE);
-        quick.setText(working?"停止":plan()==null?(autoMode()?"开始修图":"AI 精修"):"重新修图");quick.setEnabled(idle||(working&&!cancel));
+        quick.setText(working?"停止":plan()==null?(autoMode()?"开始修图":selection.length==0?"自动修图":"选区精修"):"重新修图");quick.setEnabled(idle||(working&&!cancel));
         quickSave.setVisibility(plan()!=null?View.VISIBLE:View.GONE);quickSave.setEnabled(idle&&current&&hasResult());quickSave.setAlpha(quickSave.isEnabled()?1:.45f);
         report.setVisibility((working&&autoMode())||plan()!=null||(getIntent().getBooleanExtra(AUTO,false)&&!working&&!hasResult())?View.VISIBLE:View.GONE);
         if(working&&autoMode())report.setText(cancel?"正在停止…":selectedModel()==Upscaler.Model.RETOUCH_FINE?"正在调整光色、细化纹理…":hd()?"正在重建纹理，可能需要几分钟":"正在分析明暗、色彩和噪点…");

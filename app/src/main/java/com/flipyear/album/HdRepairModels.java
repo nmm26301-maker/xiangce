@@ -116,6 +116,9 @@ final class HdRepairModels {
     }
     static Bitmap faces(Bitmap source,File detector,File restore,float strength,boolean enlarge,Progress progress,Cancel cancel)throws Exception{
         progress.post("正在定位人脸和五官关键点…");List<Detection> detected=detect(source,detector,cancel);
+        return restoreFaces(source,detected,restore,strength,enlarge,progress,cancel);
+    }
+    static Bitmap restoreFaces(Bitmap source,List<Detection> detected,File restore,float strength,boolean enlarge,Progress progress,Cancel cancel)throws Exception{
         if(detected.isEmpty())throw new IOException("没有检测到可靠的人脸，换一张正面人像试试。");
         check(cancel);int count=Math.min(4,detected.size());
         int factor=enlarge&&Math.max(source.getWidth(),source.getHeight())<=1536?2:1;

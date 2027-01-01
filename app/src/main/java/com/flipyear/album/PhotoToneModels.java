@@ -50,7 +50,7 @@ final class PhotoToneModels {
             ok=true;return out;
         }finally{if(!ok)out.recycle();}
     }
-    private static synchronized File bundled(Context c,int mode)throws IOException{
+    static synchronized File bundled(Context c,int mode)throws IOException{
         // The IAT graphs refer to external weights under exact file names. Extract only signed assets.
         File dir=new File(c.getCacheDir(),"photo-tone-2.20");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法建立模型缓存");
