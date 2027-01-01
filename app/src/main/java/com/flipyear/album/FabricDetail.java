@@ -59,6 +59,49 @@ final class FabricDetail {
         return ((a>>shift&255)*(1-u)+(b>>shift&255)*u)*(1-v)
              + ((c>>shift&255)*(1-u)+(d>>shift&255)*u)*v;
     }
+    // Directional enhancement follows the protected neural output.
+    // Compare opposing samples along each thread and across it. Work from a source halo
+    // so that lines crossing an output tile do not receive a different correction.
+    static void threads(int[] src,int width,int height,int[] out,int left,int top,int w,int h,int s,float amount){
+        int nx=w/s+6,ny=h/s+6;
+        float[] y=new float[nx*ny],gain=new float[nx*ny];
+        for(int j=0;j<ny;j++)for(int i=0;i<nx;i++)
+            y[j*nx+i]=luma(src[clamp(top/s+j-3,height)*width+clamp(left/s+i-3,width)]);
+        int[] across={nx,1,nx+1,nx-1},along={1,nx,nx-1,nx+1};
+        for(int j=2;j<ny-2;j++)for(int i=2;i<nx-2;i++){
+            int k=j*nx+i;
+            float center=y[k];if(center<147)continue;
+            float detail=0,weight=0;
+            for(int q=0;q<4;q++){
+                int a=along[q],b=across[q];
+                float near=.5f*(y[k-a]+y[k+a]);
+                float side=.5f*(y[k-b]+y[k+b]);
+                float far=.5f*(y[k-2*b]+y[k+2*b]);
+                float step=Math.abs(y[k-b]-y[k+b]),hop=Math.abs(y[k-a]-y[k+a]);
+                float ridge=center-.55f*side-.45f*far;
+                float flow=near-.25f*(y[k-a-b]+y[k+a-b]+y[k-a+b]+y[k+a+b]);
+                float score=1f/(1f+(step*step+hop*hop+3*(near-center)*(near-center))/135f);
+                float same=unit((flow*ridge+2)/10);
+                float value=(.75f+.25f*same)*ridge+same*.46f*flow;
+                detail+=score*value;weight+=score;
+            }
+            gain[k]=detail/(weight+.65f);
+        }
+        for(int j=0;j<h;j++)for(int i=0;i<w;i++){
+            int p=j*w+i,c=out[p],r=c>>16&255,g=c>>8&255,b=c&255;
+            float v=luma(c),mask=unit((v-157)/41)*unit((46-Math.abs(r-b))/22);
+            if(mask==0)continue;
+            float fx=3+(i+.5f)/s-.5f,fy=3+(j+.5f)/s-.5f;
+            int k=(int)fy*nx+(int)fx;
+            fx-=(int)fx;fy-=(int)fy;
+            float line=sample(gain,k,fx,fy,nx),original=sample(y,k,fx,fy,nx);
+            float boost=1.8f*line/(1+line*line/70);
+            float hot=unit((v-231)/19)*unit((v-original)/12);
+            float change=boost*(boost>0?unit((249-v)/19):1)-hot*Math.min(9,(v-original)*.48f);
+            int add=Math.round(mask*amount*change);
+            out[p]=(c&0xff000000)|(clamp(r+add,256)<<16)|(clamp(g+add,256)<<8)|clamp(b+add,256);
+        }
+    }
     static void run(String model,int[] src,int width,int height,int scale,float amount,int tile,int threads,
                     Sink output,Stop stop)throws Exception{
         if((scale!=2&&scale!=4)||width<1||height<1||src.length!=width*height||tile<8||tile>256)
@@ -74,6 +117,7 @@ final class FabricDetail {
                     int w=Math.min(width-x,tile),h=Math.min(height-y,tile);
                     int[] pixels=block(env,session,src,width,height,x,y,w,h,scale,amount);
                     protect(src,width,height,pixels,x*scale,y*scale,w*scale,h*scale,scale);
+                    threads(src,width,height,pixels,x*scale,y*scale,w*scale,h*scale,scale,amount);
                     output.write(pixels,x*scale,y*scale,w*scale,h*scale,++done,count);
                 }
             }

@@ -30,13 +30,14 @@ public final class LocalAiStudioActivity extends Activity {
     private SeekBar strength;
     private Button importModel,go,clear,compare,save,album,shareDream,shareRaw,importResult,copyOriginal,deleteModel;
     private int pendingMode;
+    private ExtraModels extras;
     private File dir(){return new File(getFilesDir(),"local-ai-models");}
     private File model(int m){return new File(dir(),LocalAiModels.NAMES[m]);}
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String message,int sp){TextView t=new TextView(this);t.setText(message);t.setTextSize(sp);t.setTextColor(0xff263b34);t.setPadding(0,dp(4),0,dp(4));return t;}
     private Button button(LinearLayout parent,String text,Runnable action){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->action.run());parent.addView(b,new LinearLayout.LayoutParams(-1,dp(48)));return b;}
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);
+        super.onCreate(state);extras=new ExtraModels(this);
         Intent i=getIntent();book=safe(i.getStringExtra(AiUpscaleActivity.BOOK));date=safe(i.getStringExtra(AiUpscaleActivity.DATE));name=safe(i.getStringExtra(AiUpscaleActivity.NAME));
         if(state!=null)pendingMode=state.getInt("pendingMode",0);
         build();try{input=OriginalMedia.photoUri(this,i.getStringExtra(AiUpscaleActivity.SOURCE));}
@@ -69,7 +70,7 @@ public final class LocalAiStudioActivity extends Activity {
         modelStatus=label("",13);root.addView(modelStatus);
         importModel=button(root,"导入模型包 ZIP 或 ONNX（首次）",()->pickModel());
         deleteModel=button(root,"清理当前模型文件",()->removeModel());
-        button(root,"获取免费模型、说明",()->showModels());
+        if(!extras.contains(model(0))||!extras.contains(model(1)))button(root,"获取免费模型、说明",()->showModels());
         root.addView(label("画笔 · 在皮肤或杂物上涂抹，避开眼睛、嘴唇和头发",13));
         SeekBar brush=new SeekBar(this);brush.setMax(96);brush.setProgress(24);brush.setOnSeekBarChangeListener(listener(p->canvas.radius=dp(8+p)));root.addView(brush);
         root.addView(label("人像精修强度（消除模式忽略）",13));
@@ -97,10 +98,11 @@ public final class LocalAiStudioActivity extends Activity {
     private void update(){
         if(status==null||go==null||shareDream==null||shareRaw==null||copyOriginal==null||importResult==null)return;
         boolean idle=!busy&&original!=null;int m=mode.getSelectedItemPosition();if(m<0)m=0;
-        boolean installed=model(m).isFile();
-        modelStatus.setText(installed?"已导入模型 · 手机离线可用":"模型尚未导入 · "+(m==0?"约 208MB（LaMa）":"约 54MB（ABPN 主精修网络）"));
+        boolean included=extras.contains(model(m)),installed=extras.ready(model(m));
+        importModel.setVisibility(included?View.GONE:View.VISIBLE);
+        modelStatus.setText(included?"已内置，首次使用自动解压 · 离线可用":installed?"已导入模型 · 手机离线可用":"模型尚未导入 · "+(m==0?"约 208MB（LaMa）":"约 54MB（ABPN 主精修网络）"));
         mode.setEnabled(!busy);strength.setEnabled(idle&&m==1);canvas.enabled=idle;
-        importModel.setEnabled(!busy);deleteModel.setEnabled(!busy&&installed);
+        importModel.setEnabled(!busy);deleteModel.setEnabled(!busy&&model(m).isFile());
         go.setEnabled(idle&&installed);clear.setEnabled(idle);compare.setEnabled(idle&&output!=null);save.setEnabled(idle&&output!=null);
         album.setEnabled(idle&&output!=null&&!book.isEmpty());shareDream.setEnabled(idle);shareRaw.setEnabled(idle);copyOriginal.setEnabled(idle);importResult.setEnabled(idle);
     }
@@ -116,7 +118,7 @@ public final class LocalAiStudioActivity extends Activity {
     private void openUrl(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){status.setText("手机没有浏览器。");}}
     private void pick(int req,String type){try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type),req);}catch(ActivityNotFoundException e){status.setText("手机没有可用的文件选择器。");}}
     private void pickModel(){pendingMode=mode.getSelectedItemPosition();pick(MODEL_FILE,"*/*");}
-    private void removeModel(){int m=mode.getSelectedItemPosition();new AlertDialog.Builder(this).setMessage("删除此模型？原片与已保存照片不受影响。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{status.setText(model(m).delete()?"模型已清理":"模型未能清理");update();}).show();}
+    private void removeModel(){int m=mode.getSelectedItemPosition();new AlertDialog.Builder(this).setMessage("删除此模型的本地副本？内置模型可重新解压。原片与已保存照片不变。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{status.setText(model(m).delete()?"模型已清理":"模型未能清理");update();}).show();}
     private void failure(Throwable e){runOnUiThread(()->{if(dead)return;busy=false;status.setText("未完成："+err(e));update();});}
     private void checkIdentity(OriginalBytes.Identity identity,int m)throws IOException {
         String expected=m==0?LocalAiModels.LAMA_SHA:LocalAiModels.SKIN_SHA;
@@ -167,14 +169,15 @@ public final class LocalAiStudioActivity extends Activity {
     private void process(){
         if(busy||original==null)return;
         int m=mode.getSelectedItemPosition();File file=model(m);
-        if(!file.isFile())return;
+        if(!extras.ready(file))return;
         final float level=strength.getProgress()/100f;
         final Bitmap mask=canvas.mask.copy(Bitmap.Config.ARGB_8888,false);
         if(mask==null){status.setText("内存不足。");return;}
         busy=true;status.setText("正在本地运行真实 ONNX 网络；较旧手机可能需要数分钟。");update();
         worker.execute(()->{
             try{
-                Bitmap edited=LocalAiModels.edit(original,mask,file,m,level);
+                File verified=extras.prepare(file,m==0?LocalAiModels.LAMA_SHA:LocalAiModels.SKIN_SHA,maxModelBytes(m));
+                Bitmap edited=LocalAiModels.edit(original,mask,verified,m,level);
                 runOnUiThread(()->{if(dead){edited.recycle();return;}discard();output=edited;canvas.result=edited;canvas.preview=true;canvas.invalidate();busy=false;status.setText("本地推理完成。可切换原图或另存副本。");update();});
             }catch(Exception|LinkageError|OutOfMemoryError e){failure(e);}
             finally{mask.recycle();}

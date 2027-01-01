@@ -22,6 +22,7 @@ public final class HdRepairActivity extends Activity {
     private volatile Thread activeThread;
     private boolean busy,processing;
     private Uri source,reference;
+    private ExtraModels extras;
     private Button guide,clearGuide;
     private CheckBox highScale;
     private int lastMode=8,textureStrength=85,otherStrength=65;
@@ -38,8 +39,11 @@ public final class HdRepairActivity extends Activity {
     private int memory;
     private File directory(){return new File(getFilesDir(),"hd-repair-models");}
     private File model(int i){return new File(directory(),HdRepairModels.NAMES[i]);}
-    private boolean installed(int i){return model(i).isFile();}
-    private boolean anyModel(){for(int n=0;n<HdRepairModels.NAMES.length;n++)if(installed(n))return true;return false;}
+    private boolean installed(int i){return extras.ready(model(i));}
+    private File prepare(int i)throws IOException{
+        return extras.prepare(model(i),HdRepairModels.SHA[i],HdRepairModels.LIMITS[i]);
+    }
+    private boolean anyModel(){for(int n=0;n<HdRepairModels.NAMES.length;n++)if(model(n).isFile())return true;return false;}
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private String str(String x){return x==null?"":x;}
     private String message(Throwable t){return t.getMessage()==null?t.getClass().getSimpleName():t.getMessage();}
@@ -47,7 +51,7 @@ public final class HdRepairActivity extends Activity {
     private Button button(LinearLayout p,String text,Runnable r){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->r.run());p.addView(b,new LinearLayout.LayoutParams(-1,dp(48)));return b;}
     private Spinner spinner(LinearLayout p,String... entries){Spinner s=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,entries);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);s.setAdapter(a);p.addView(s,new LinearLayout.LayoutParams(-1,dp(50)));return s;}
     @Override protected void onCreate(Bundle saved){
-        super.onCreate(saved);Intent i=getIntent();book=str(i.getStringExtra(AiUpscaleActivity.BOOK));date=str(i.getStringExtra(AiUpscaleActivity.DATE));name=str(i.getStringExtra(AiUpscaleActivity.NAME));
+        super.onCreate(saved);extras=new ExtraModels(this);Intent i=getIntent();book=str(i.getStringExtra(AiUpscaleActivity.BOOK));date=str(i.getStringExtra(AiUpscaleActivity.DATE));name=str(i.getStringExtra(AiUpscaleActivity.NAME));
         memory=((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryClass();
         build();
         try{source=OriginalMedia.photoUri(this,i.getStringExtra(AiUpscaleActivity.SOURCE));}
@@ -76,7 +80,7 @@ public final class HdRepairActivity extends Activity {
         guide=button(root,"可选 · 添加同一照片的精修参考图",()->pick(REFERENCE,"image/*"));
         clearGuide=button(root,"移除参考图，改为单图处理",()->{reference=null;refresh();});
         importButton=button(root,"导入可选人脸、去模糊或上色模型",()->pick(IMPORT,"*/*"));
-        deleteButton=button(root,"清理已导入的高清修复模型",()->new AlertDialog.Builder(this).setMessage("只删除高清模型，不会影响原片、已保存相册或上一版工具箱。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{for(int n=0;n<HdRepairModels.NAMES.length;n++)model(n).delete();refresh();}).show());
+        deleteButton=button(root,"清理高清模型的本地副本",()->new AlertDialog.Builder(this).setMessage("只删除已解压或导入的高清模型副本。内置模型可重新解压，其他模型需要重新导入。原片和相册不变。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{for(int n=0;n<HdRepairModels.NAMES.length;n++)model(n).delete();refresh();}).show());
         qualityLabel=label("去模糊工作尺寸（较大尺寸耗时更长）",13);root.addView(qualityLabel);
         quality=spinner(root,"长边 640 像素 · 快速测试","长边 960 像素 · 标准","长边 1536 像素 · 慢速精细","编辑原尺寸 · 很慢");quality.setSelection(1);
         doubleSize=new CheckBox(this);doubleSize.setText("小图输出 2×（人脸 AI 重建，背景普通放大）");doubleSize.setChecked(true);root.addView(doubleSize);
@@ -114,14 +118,16 @@ public final class HdRepairActivity extends Activity {
             "IAT 曝光校正，改善欠曝和过曝光照。已完全剪白的像素无法真实恢复。",
             "自动推断黑白照片色彩，保留原图明度和细节；生成色彩不代表历史真实颜色。",
             "调用原有 Real-ESRGAN 神经网络进行全图 2× 放大；可在已有修图结果上使用。",
-            "优先保留细线和白色花边。单图可直接处理，推测的细节可能与实物有差异。可选同尺寸、同构图参考图，借用其浅色纹理，错位时请移除。"
+            "沿纹理方向增强细线，减轻白色花边过亮。单图可直接处理，推测的细节可能与实物有差异。可选同尺寸、同构图参考图，借用其浅色纹理，错位时请移除。"
         };
         hint.setText(hints[m]);
         highScale.setVisibility(m==8?View.VISIBLE:View.GONE);highScale.setEnabled(idle);
         guide.setVisibility(m==8?View.VISIBLE:View.GONE);guide.setEnabled(idle);
         guide.setText(reference==null?"可选 · 添加同一照片的精修参考图":"已选参考图 · 点击更换");
         clearGuide.setVisibility(m==8&&reference!=null?View.VISIBLE:View.GONE);clearGuide.setEnabled(idle);
-        modelStatus.setText(ready()?(m==0||m==1||m==6?"可选模型已导入 · 离线可用":"模型已内置 · 免费离线"):m==0?"尚需导入 YuNet + GFPGAN（约 86MB）":m==1?"尚需导入 NAFNet（约 92MB）":"尚需导入 DDColor（约 57MB）");
+        boolean included=extras.contains(model(0))&&extras.contains(model(1))&&extras.contains(model(2))&&extras.contains(model(3));
+        importButton.setVisibility(included?View.GONE:View.VISIBLE);
+        modelStatus.setText(ready()?(!included&&(m==0||m==1||m==6)?"可选模型已导入 · 离线可用":"模型已内置 · 免费离线"):m==0?"尚需导入 YuNet + GFPGAN（约 86MB）":m==1?"尚需导入 NAFNet（约 92MB）":"尚需导入 DDColor（约 57MB）");
         mode.setEnabled(!busy);quality.setEnabled(!busy&&m==1);quality.setVisibility(m==1?View.VISIBLE:View.GONE);qualityLabel.setVisibility(m==1?View.VISIBLE:View.GONE);doubleSize.setEnabled(!busy&&m==0&&memory>=192);doubleSize.setVisibility(m==0?View.VISIBLE:View.GONE);
         keepColor.setEnabled(!busy&&m>=2&&m<=5);keepColor.setVisibility(m>=2&&m<=5?View.VISIBLE:View.GONE);chain.setEnabled(idle&&result!=null);
         strength.setEnabled(idle);importButton.setEnabled(!busy);deleteButton.setEnabled(!busy&&anyModel());
@@ -200,9 +206,10 @@ public final class HdRepairActivity extends Activity {
             activeThread=Thread.currentThread();Bitmap base=input,edited=null;
             try{
                 if(m==1)base=shrink(input,edge);
-                if(m==0)edited=HdRepairModels.faces(base,model(0),model(1),amount,doubleOutput,this::post,()->cancelled||dead);
-                else if(m==1)edited=HdRepairModels.deblur(base,model(2),amount,this::post,()->cancelled||dead);
-                else if(m==6)edited=PhotoToneModels.colorize(base,model(3),amount,this::post,()->cancelled||dead);
+                if(m==0||m==1||m==6)post("正在准备并校验离线模型，首次使用需要解压…");
+                if(m==0)edited=HdRepairModels.faces(base,prepare(0),prepare(1),amount,doubleOutput,this::post,()->cancelled||dead);
+                else if(m==1)edited=HdRepairModels.deblur(base,prepare(2),amount,this::post,()->cancelled||dead);
+                else if(m==6)edited=PhotoToneModels.colorize(base,prepare(3),amount,this::post,()->cancelled||dead);
                 else if(m==8)edited=PhotoToneModels.fabric(this,base,guideUri,factor,amount,memory,this::post,()->cancelled||dead);
                 else if(m==7){
                     long pixels=(long)base.getWidth()*base.getHeight()*4;
