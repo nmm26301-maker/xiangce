@@ -943,7 +943,7 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.20.0-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.21.0-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             long opened=android.os.SystemClock.elapsedRealtime();
@@ -961,7 +961,7 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
             require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
             Bitmap zoomScreen=getUiAutomation().takeScreenshot();
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.20.0-zoom.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.21.0-zoom.png"))){
                 zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{zoomScreen.recycle();}
             runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();
@@ -1014,6 +1014,16 @@ public final class AiSmoke extends Instrumentation {
                     require(!Arrays.equals(raw,pixels(out)),"real tone network changes output "+mode);
                     require(Arrays.equals(raw,pixels(input)),"tone source preserved");
                 }finally{out.recycle();}
+            }
+            java.lang.reflect.Method fabric=models.getDeclaredMethod("fabric",android.content.Context.class,Bitmap.class,android.net.Uri.class,int.class,float.class,int.class,progress,cancel);
+            fabric.setAccessible(true);
+            for(int factor:new int[]{2,4}){
+                Bitmap large=(Bitmap)fabric.invoke(null,c,input,null,factor,.85f,160,tick,noCancel);
+                try{
+                    require(large.getWidth()==96*factor&&large.getHeight()==64*factor,"fabric output dimensions");
+                    require(Arrays.equals(raw,pixels(input)),"fabric preserves input");
+                    require(large.getPixel(12,12)!=large.getPixel(90*factor,12),"fabric output not blank");
+                }finally{large.recycle();}
             }
             android.util.Log.i("FlipYearAiSmoke","PHOTO_TONE_ONNX_PASS packaged IAT & Retinexformer");
         }finally{input.recycle();}

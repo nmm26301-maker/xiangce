@@ -9,21 +9,53 @@ import java.util.*;
 
 /** Three bundled learned lighting graphs and optional DDColor chroma-only inference. */
 final class PhotoToneModels {
-    static final int LOW_FAST=0, LOW_FINE=1, EXPOSURE=2;
-    private static final String[] FILES={"iat_lol_v1.onnx","iat_lol_v1.onnx.data","iat_exposure.onnx","iat_exposure.onnx.data","resenh-web-dl.onnx"};
-    private static final long[] SIZES={66698,355264,66820,355264,6793096};
+    static final int LOW_FAST=0, LOW_FINE=1, EXPOSURE=2, FABRIC=3;
+    private static final String[] FILES={"iat_lol_v1.onnx","iat_lol_v1.onnx.data","iat_exposure.onnx","iat_exposure.onnx.data","resenh-web-dl.onnx","realesr-general-x4v3.onnx"};
+    private static final long[] SIZES={66698,355264,66820,355264,6793096,4866420};
     private static final String[] SHA={"cfc50128b40b65edd0dbeeb724d283639d129f70fd838c159f9106c463277fca",
       "fc59e6ecbcff44683654c318b50e649321d83050528a14165f059b70d24d1901",
       "bd16c959a336b99ff15bef071ad6e9b081017241e5575d9e391653b676f2a5c6",
       "f92c0ab92266a096d117d3747fbbce244ca91e8a3f28f70db5b2048f478418a8",
-      "d1626409382459efeb2f6937d38f6d3348de6c6956bb1c6796f31ef22784d7a7"};
+      "d1626409382459efeb2f6937d38f6d3348de6c6956bb1c6796f31ef22784d7a7",
+      "7b10e80021ec3e0ff35017ae5022791879d93a799b2e201e1010a37510202266"};
     static final String[] NAMES={"IAT 低光恢复","Retinexformer 精细暗光","IAT 曝光校正"};
+    static Bitmap fabric(Context c,Bitmap src,android.net.Uri guide,int scale,float amount,int memory,
+                         HdRepairModels.Progress progress,HdRepairModels.Cancel cancel)throws Exception{
+        int w=src.getWidth(),h=src.getHeight();
+        long pixels=(long)w*h*scale*scale;
+        long cap=memory<192?7_000_000L:memory<320?13_000_000L:memory<480?18_000_000L:25_165_824L;
+        if(pixels>cap||Math.max(w,h)*scale>8192)
+            throw new IOException(scale==4?"当前图片的 4× 结果太大，请改选 2×。":"当前图片的 2× 结果太大，请用较小图或返回 AI 高清化进行分块导出。");
+        int[] p=new int[w*h];src.getPixels(p,0,w,0,0,w,h);
+        if(guide!=null){
+            progress.post("正在比对同图参考，融合浅色纹理…");
+            Bitmap ref=PhotoDecoder.decode(c.getContentResolver(),guide,Math.max(64,Math.max(w,h)));
+            try{
+                if(ref.getWidth()!=w||ref.getHeight()!=h)throw new IOException("请选与当前工作图同尺寸、同构图的参考图。");
+                int[] other=new int[p.length];ref.getPixels(other,0,w,0,0,w,h);
+                PairedTexture.apply(p,other,w,h,cancel::stopped);
+            }finally{ref.recycle();}
+        }
+        check(cancel);
+        File network=bundled(c,FABRIC);
+        Bitmap out=Bitmap.createBitmap(w*scale,h*scale,Bitmap.Config.ARGB_8888);
+        boolean ok=false;
+        try{
+            FabricDetail.run(network.getAbsolutePath(),p,w,h,scale,amount,memory<192?80:memory<320?112:160,
+                Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-1)),
+                (rgba,x,y,bw,bh,n,total)->{
+                    out.setPixels(rgba,0,bw,x,y,bw,bh);
+                    progress.post((guide==null?"单图精修":"参考辅助精修")+" "+scale+"× · "+n+"/"+total);
+                },cancel::stopped);
+            ok=true;return out;
+        }finally{if(!ok)out.recycle();}
+    }
     private static synchronized File bundled(Context c,int mode)throws IOException{
         // The IAT graphs refer to external weights under exact file names. Extract only signed assets.
         File dir=new File(c.getCacheDir(),"photo-tone-2.20");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法建立模型缓存");
-        int first=mode==LOW_FINE?4:mode==EXPOSURE?2:0;
-        int end=mode==LOW_FINE?first+1:first+2;
+        int first=mode==FABRIC?5:mode==LOW_FINE?4:mode==EXPOSURE?2:0;
+        int end=first>=4?first+1:first+2;
         for(int i=first;i<end;i++){
             File dest=new File(dir,FILES[i]),part=new File(dir,FILES[i]+".part");
             if(dest.isFile()&&dest.length()==SIZES[i]&&SHA[i].equals(OriginalBytes.sha256(dest)))continue;

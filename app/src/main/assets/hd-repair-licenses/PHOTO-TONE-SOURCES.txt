@@ -19,3 +19,11 @@ https://github.com/piddnad/DDColor
 https://huggingface.co/momoapps/optimix-models/tree/1004324403ed73e38d47a116ab7970dc30612a9a
 ddcolor-paper-tiny-int8.onnx
 SHA256 29f3a5f5f794959faebaf034a142c34712833623f9ce672f6ef8f0a8ae8e5f5a
+
+FlipYear 2.21.0 additional bundled model for textile detail
+Real-ESRGAN realesr-general-x4v3 by Xintao Wang, BSD 3-Clause
+https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0
+ONNX export by vlad-grig, packaged by momoapps
+https://huggingface.co/momoapps/optimix-models/tree/1004324403ed73e38d47a116ab7970dc30612a9a
+SHA256 7b10e80021ec3e0ff35017ae5022791879d93a799b2e201e1010a37510202266
+See GFPGAN-LICENSE.txt, Real-ESRGAN section for full BSD notice.

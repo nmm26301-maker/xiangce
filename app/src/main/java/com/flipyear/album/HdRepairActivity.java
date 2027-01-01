@@ -16,12 +16,15 @@ import java.util.zip.*;
 /** Offline specialist restoration independent of the preceding LaMa/skin model directory. */
 public final class HdRepairActivity extends Activity {
     static final int REQUEST=454;
-    private static final int IMPORT=721,EXPORT=722;
+    private static final int IMPORT=721,EXPORT=722,REFERENCE=723;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile boolean dead,cancelled;
     private volatile Thread activeThread;
     private boolean busy,processing;
-    private Uri source;
+    private Uri source,reference;
+    private Button guide,clearGuide;
+    private CheckBox highScale;
+    private int lastMode=8,textureStrength=85,otherStrength=65;
     private String book,date,name;
     private Bitmap original,result;
     private int steps;
@@ -52,7 +55,7 @@ public final class HdRepairActivity extends Activity {
         busy=true;refresh();worker.execute(()->{
             try{
                 Bitmap b=PhotoDecoder.decode(getContentResolver(),source,memory<192?1600:memory<320?2048:3072);
-                runOnUiThread(()->{if(dead){b.recycle();return;}original=b;preview.setImageBitmap(b);dimensions.setText("编辑预览 "+b.getWidth()+" × "+b.getHeight()+" · 原片完整保留");busy=false;status.setText("光影模型已内置，选择修复方式即可离线处理。");refresh();});
+                runOnUiThread(()->{if(dead){b.recycle();return;}original=b;preview.setImageBitmap(b);dimensions.setText("编辑预览 "+b.getWidth()+" × "+b.getHeight()+" · 原片完整保留");busy=false;status.setText("模型已内置，可直接开始单图精修。");refresh();});
             }catch(Exception|OutOfMemoryError e){failed(e);}
         });
     }
@@ -61,14 +64,17 @@ public final class HdRepairActivity extends Activity {
         TextView heading=label("AI 精修工作室",23);heading.setTypeface(null,Typeface.BOLD);root.addView(heading);
         root.addView(label("免费本地模型 · 原片保留",13));
         dimensions=label("正在读取原片…",13);root.addView(dimensions);
-        preview=new RetouchView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xff15201d);root.addView(preview,new LinearLayout.LayoutParams(-1,dp(320)));
+        preview=new RetouchView(this);preview.open=this::detail;preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xff15201d);root.addView(preview,new LinearLayout.LayoutParams(-1,dp(320)));
         root.addView(label("修复方式",17));
         mode=spinner(root,"人脸高清重建 · GFPGAN v1.4","全图去运动模糊 · NAFNet",
             "自然光影 · AI 自动选择","暗光细节恢复 · Retinexformer","快速暗光恢复 · IAT",
-            "欠曝 / 过曝校正 · IAT","黑白照片上色 · DDColor","全图纹理高清 2× · Real-ESRGAN");
-        mode.setSelection(2);
+            "欠曝 / 过曝校正 · IAT","黑白照片上色 · DDColor","全图纹理高清 2× · Real-ESRGAN","织物细节精修 · 蕾丝与浅色纹理");
+        mode.setSelection(8);
         hint=label("",13);root.addView(hint);
         modelStatus=label("",13);root.addView(modelStatus);
+        highScale=new CheckBox(this);highScale.setText("改用 4× 输出（默认 2×，需要更多内存）");root.addView(highScale);
+        guide=button(root,"可选 · 添加同一照片的精修参考图",()->pick(REFERENCE,"image/*"));
+        clearGuide=button(root,"移除参考图，改为单图处理",()->{reference=null;refresh();});
         importButton=button(root,"导入可选人脸、去模糊或上色模型",()->pick(IMPORT,"*/*"));
         deleteButton=button(root,"清理已导入的高清修复模型",()->new AlertDialog.Builder(this).setMessage("只删除高清模型，不会影响原片、已保存相册或上一版工具箱。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{for(int n=0;n<HdRepairModels.NAMES.length;n++)model(n).delete();refresh();}).show());
         qualityLabel=label("去模糊工作尺寸（较大尺寸耗时更长）",13);root.addView(qualityLabel);
@@ -76,19 +82,22 @@ public final class HdRepairActivity extends Activity {
         doubleSize=new CheckBox(this);doubleSize.setText("小图输出 2×（人脸 AI 重建，背景普通放大）");doubleSize.setChecked(true);root.addView(doubleSize);
         keepColor=new CheckBox(this);keepColor.setText("保留原色倾向，减少模型肤色偏差");keepColor.setChecked(true);root.addView(keepColor);
         chain=new CheckBox(this);chain.setText("在当前修图结果上继续下一步");chain.setChecked(false);root.addView(chain);
-        strengthLabel=label("修复融合强度 65%",14);root.addView(strengthLabel);
-        strength=new SeekBar(this);strength.setMax(100);strength.setProgress(65);root.addView(strength);
+        strengthLabel=label("修复融合强度 85%",14);root.addView(strengthLabel);
+        strength=new SeekBar(this);strength.setMax(100);strength.setProgress(85);root.addView(strength);
         strength.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar b,int n,boolean u){strengthLabel.setText("修复融合强度 "+n+"%");}public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}});
         run=button(root,"开始本地神经网络修复",()->process());
         stop=button(root,"停止（当前模型区块结束后）",()->{cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在请求停止…");});
         status=label("准备中",14);status.setTextColor(0xff276348);root.addView(status);
         compare=button(root,"原片 / 滑动对比",()->toggle());
         reset=button(root,"恢复原片，清除当前编辑结果",()->resetResult());
-        button(root,"放大查看当前修复细节",()->detail());
+        button(root,"查看细节 · 也可双击预览任意位置",()->detail(.5f,.5f));
         saveAlbum=button(root,"另存到当前相册",()->export(null));
         saveFile=button(root,"另存 PNG 到手机",()->pick(EXPORT,"image/png"));
         button(root,"返回原有 AI 高清化",()->onBackPressed());
-        mode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){refresh();}public void onNothingSelected(AdapterView<?> p){}});
+        mode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){
+            if(lastMode==8 && pos!=8){textureStrength=strength.getProgress();strength.setProgress(otherStrength);}
+            if(lastMode!=8 && pos==8){otherStrength=strength.getProgress();strength.setProgress(textureStrength);}
+            lastMode=pos;refresh();}public void onNothingSelected(AdapterView<?> p){}});
         ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);refresh();
     }
     private int selected(){return Math.max(0,mode.getSelectedItemPosition());}
@@ -104,9 +113,14 @@ public final class HdRepairActivity extends Activity {
             "轻量 IAT 网络恢复暗部光照，通常适合快速尝试。",
             "IAT 曝光校正，改善欠曝和过曝光照。已完全剪白的像素无法真实恢复。",
             "自动推断黑白照片色彩，保留原图明度和细节；生成色彩不代表历史真实颜色。",
-            "调用原有 Real-ESRGAN 神经网络进行全图 2× 放大；可在已有修图结果上使用。"
+            "调用原有 Real-ESRGAN 神经网络进行全图 2× 放大；可在已有修图结果上使用。",
+            "优先保留细线和白色花边。单图可直接处理，推测的细节可能与实物有差异。可选同尺寸、同构图参考图，借用其浅色纹理，错位时请移除。"
         };
         hint.setText(hints[m]);
+        highScale.setVisibility(m==8?View.VISIBLE:View.GONE);highScale.setEnabled(idle);
+        guide.setVisibility(m==8?View.VISIBLE:View.GONE);guide.setEnabled(idle);
+        guide.setText(reference==null?"可选 · 添加同一照片的精修参考图":"已选参考图 · 点击更换");
+        clearGuide.setVisibility(m==8&&reference!=null?View.VISIBLE:View.GONE);clearGuide.setEnabled(idle);
         modelStatus.setText(ready()?(m==0||m==1||m==6?"可选模型已导入 · 离线可用":"模型已内置 · 免费离线"):m==0?"尚需导入 YuNet + GFPGAN（约 86MB）":m==1?"尚需导入 NAFNet（约 92MB）":"尚需导入 DDColor（约 57MB）");
         mode.setEnabled(!busy);quality.setEnabled(!busy&&m==1);quality.setVisibility(m==1?View.VISIBLE:View.GONE);qualityLabel.setVisibility(m==1?View.VISIBLE:View.GONE);doubleSize.setEnabled(!busy&&m==0&&memory>=192);doubleSize.setVisibility(m==0?View.VISIBLE:View.GONE);
         keepColor.setEnabled(!busy&&m>=2&&m<=5);keepColor.setVisibility(m>=2&&m<=5?View.VISIBLE:View.GONE);chain.setEnabled(idle&&result!=null);
@@ -177,6 +191,8 @@ public final class HdRepairActivity extends Activity {
         int m=selected(),edge=new int[]{640,960,1536,3072}[Math.max(0,quality.getSelectedItemPosition())];
         float amount=strength.getProgress()/100f;boolean doubleOutput=doubleSize.isChecked()&&memory>=192;
         boolean usePrevious=chain.isChecked()&&result!=null,preserve=keepColor.isChecked();
+        final Uri guideUri=m==8?reference:null;
+        final int factor=highScale.isChecked()?4:2;
         final Bitmap input=usePrevious?result:original;final int step=usePrevious?steps+1:1;
         if(amount<=0){status.setText("请选择大于 0% 的修复强度。");return;}
         busy=true;processing=true;cancelled=false;status.setText("正在初始化离线模型，第 "+step+" 步…");refresh();
@@ -187,6 +203,7 @@ public final class HdRepairActivity extends Activity {
                 if(m==0)edited=HdRepairModels.faces(base,model(0),model(1),amount,doubleOutput,this::post,()->cancelled||dead);
                 else if(m==1)edited=HdRepairModels.deblur(base,model(2),amount,this::post,()->cancelled||dead);
                 else if(m==6)edited=PhotoToneModels.colorize(base,model(3),amount,this::post,()->cancelled||dead);
+                else if(m==8)edited=PhotoToneModels.fabric(this,base,guideUri,factor,amount,memory,this::post,()->cancelled||dead);
                 else if(m==7){
                     long pixels=(long)base.getWidth()*base.getHeight()*4;
                     if(pixels>16_000_000L)throw new IOException("2× 输出将超过安全像素上限，请先采用较小工作图，或回到原高清化分块输出。");
@@ -211,7 +228,7 @@ public final class HdRepairActivity extends Activity {
                     preview.setImageBitmap(e);preview.showSplit(original,e);
                     if(previous!=null&&previous!=e)previous.recycle();
                     dimensions.setText("当前结果 "+e.getWidth()+" × "+e.getHeight()+" · 已完成 "+steps+" 步 · 原片保留");
-                    busy=false;processing=false;status.setText("模型执行完成。勾选继续下一步，或直接另存 PNG。");refresh();
+                    busy=false;processing=false;status.setText((m==8?(guideUri==null?"单图精修":"参考辅助精修"):"模型执行")+"完成。双击预览查看局部，或另存 PNG。");refresh();
                 });
             }catch(Exception|OutOfMemoryError|LinkageError e){failed(e);}
             finally{
@@ -229,15 +246,10 @@ public final class HdRepairActivity extends Activity {
         status.setText("已回到原片，未删除相册中的保存结果。");refresh();
     }
     private void toggle(){if(result==null)return;showOriginal=!showOriginal;if(showOriginal){preview.showSplit(null,null);preview.setImageBitmap(original);}else{preview.setImageBitmap(result);preview.showSplit(original,result);}}
-    private void detail(){
+    private void detail(float x,float y){
         if(busy||result==null){Toast.makeText(this,"先完成修复",Toast.LENGTH_SHORT).show();return;}
-        // Center zoom with both images cropped to the same normalized coordinates. No giant duplicate bitmaps.
-        RetouchView compareView=new RetouchView(this);compareView.setScaleType(ImageView.ScaleType.FIT_CENTER);compareView.setBackgroundColor(0xff15201d);
-        Bitmap a=crop(original),b=crop(result);compareView.setImageBitmap(b);compareView.showSplit(a,b);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("中心局部 · 滑动对比").setView(compareView).setPositiveButton("关闭",null).create();
-        d.setOnDismissListener(v->{a.recycle();b.recycle();});d.show();compareView.getLayoutParams().height=dp(420);compareView.requestLayout();
+        DetailViewer.show(this,original,result,x,y);
     }
-    private Bitmap crop(Bitmap b){int w=Math.max(1,b.getWidth()/2),h=Math.max(1,b.getHeight()/2);Bitmap crop=Bitmap.createBitmap(b,(b.getWidth()-w)/2,(b.getHeight()-h)/2,w,h);return crop==b?crop.copy(Bitmap.Config.ARGB_8888,false):crop;}
     private void export(Uri uri){
         if(busy||result==null)return;busy=true;status.setText("正在生成 PNG 副本…");refresh();Bitmap image=result;
         worker.execute(()->{
@@ -255,7 +267,7 @@ public final class HdRepairActivity extends Activity {
             }catch(Exception|OutOfMemoryError e){failed(e);}finally{if(f!=null)f.delete();}
         });
     }
-    @Override protected void onActivityResult(int req,int code,Intent data){super.onActivityResult(req,code,data);if(code!=RESULT_OK||data==null||data.getData()==null)return;if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
+    @Override protected void onActivityResult(int req,int code,Intent data){super.onActivityResult(req,code,data);if(code!=RESULT_OK||data==null||data.getData()==null)return;if(req==REFERENCE){reference=data.getData();refresh();}else if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
     @Override public void onBackPressed(){if(busy){Toast.makeText(this,"请先等待或停止当前修复。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
     @Override protected void onDestroy(){dead=true;cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
 }
