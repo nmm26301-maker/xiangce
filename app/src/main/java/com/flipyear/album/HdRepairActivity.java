@@ -79,7 +79,7 @@ public final class HdRepairActivity extends Activity {
         highScale=new CheckBox(this);highScale.setText("改用 4× 输出（默认 2×，需要更多内存）");root.addView(highScale);
         guide=button(root,"可选 · 添加同一照片的精修参考图",()->pick(REFERENCE,"image/*"));
         clearGuide=button(root,"移除参考图，改为单图处理",()->{reference=null;refresh();});
-        importButton=button(root,"导入可选人脸、去模糊或上色模型",()->pick(IMPORT,"*/*"));
+        importButton=button(root,"导入模型包或旧版完整 APK",()->pick(IMPORT,"*/*"));
         deleteButton=button(root,"清理高清模型的本地副本",()->new AlertDialog.Builder(this).setMessage("只删除已解压或导入的高清模型副本。内置模型可重新解压，其他模型需要重新导入。原片和相册不变。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{for(int n=0;n<HdRepairModels.NAMES.length;n++)model(n).delete();refresh();}).show());
         qualityLabel=label("去模糊工作尺寸（较大尺寸耗时更长）",13);root.addView(qualityLabel);
         quality=spinner(root,"长边 640 像素 · 快速测试","长边 960 像素 · 标准","长边 1536 像素 · 慢速精细","编辑原尺寸 · 很慢");quality.setSelection(1);
@@ -155,6 +155,16 @@ public final class HdRepairActivity extends Activity {
                         try(ZipInputStream zip=new ZipInputStream(stream)){
                             ZipEntry entry;int count=0;
                             while((entry=zip.getNextEntry())!=null){
+                                if(count==0&&FullModelRestore.accepts(entry)){
+                                    int restored=FullModelRestore.restore(getFilesDir(),zip,entry,index->
+                                        runOnUiThread(()->{if(!dead)status.setText("核对旧安装包模型 "+index+" / 6…");}));
+                                    runOnUiThread(()->{
+                                        if(dead)return;
+                                        busy=false;status.setText("6 个模型已就绪，本次恢复 "+restored+" 个。");
+                                        refresh();
+                                    });
+                                    return;
+                                }
                                 if(++count>12||entry.isDirectory())throw new IOException("模型包格式不正确");
                                 String n=entry.getName();int index=Arrays.asList(HdRepairModels.NAMES).indexOf(n);
                                 if(index>=0){if(loaded[index])throw new IOException("发现重复模型");copyModel(zip,staged[index],index);loaded[index]=true;}

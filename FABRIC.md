@@ -23,3 +23,11 @@ python3 scripts/pack-offline-models.py build/extra.zip local.zip hd.zip color.zi
 mkdir -p build/packages
 bash scripts/arm64-offline.sh build/extra.zip build/packages
 ```
+
+## 2.22.1 精简覆盖更新
+
+快速照片在 4 倍、原始像素或原始像素分块下改用独立的 GPU / CPU 处理服务，同一进程只承载一种后端。输入保持原像素，逐行写入 PNG。首块未完成等待 25 秒，后续区块 45 秒无进度时切换 CPU，CPU 连续 90 秒无进展后提示重试。每个后端的续算缓存独立，切换后端需要重新计算。总运行时间不受这些阈值限制。使用省内存模式、其他倍率或其他模型仍沿用原处理流程。
+
+精简包直接复用已解压或导入的模型。若旧版模型尚未解压，选择 2.22.0 全内置包作为导入文件即可恢复全部六项，只校验和提取已知数据，不执行旧安装包。导入普通 ZIP 和单个 ONNX 的入口保留。
+
+仅生成手机版精简包可在 build-android.sh 之后执行 bash scripts/arm64-offline.sh --lite-only build/packages，事先建立输出目录。tests/guard/GuardTest.java 覆盖输出尺寸及超时策略，传入旧 Full APK 和新的空目录路径时还会测试模型恢复。

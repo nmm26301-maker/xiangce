@@ -162,7 +162,7 @@ jobs:
           path: upscale-sdk/dist
       - uses: actions/download-artifact@v4
         with:
-          name: FlipYear-v2.22.0-debug-apk
+          name: FlipYear-v2.22.1-debug-apk
       - name: Prepare Android SDK and KVM
         run: |
           manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
@@ -182,10 +182,10 @@ jobs:
       - name: Save Android retouch preview
         uses: actions/upload-artifact@v4
         with:
-          name: FlipYear-v2.22.0-retouch
+          name: FlipYear-v2.22.1-retouch
           path: |
-            FlipYear-v2.22.0-retouch.png
-            FlipYear-v2.22.0-zoom.png
+            FlipYear-v2.22.1-retouch.png
+            FlipYear-v2.22.1-zoom.png
             ai-chart.png
             hd.png
             strong.png

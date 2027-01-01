@@ -68,7 +68,7 @@ public final class LocalAiStudioActivity extends Activity {
             public void onNothingSelected(AdapterView<?> p){}
         });
         modelStatus=label("",13);root.addView(modelStatus);
-        importModel=button(root,"导入模型包 ZIP 或 ONNX（首次）",()->pickModel());
+        importModel=button(root,"导入模型包或旧版完整 APK",()->pickModel());
         deleteModel=button(root,"清理当前模型文件",()->removeModel());
         if(!extras.contains(model(0))||!extras.contains(model(1)))button(root,"获取免费模型、说明",()->showModels());
         root.addView(label("画笔 · 在皮肤或杂物上涂抹，避开眼睛、嘴唇和头发",13));
@@ -140,6 +140,16 @@ public final class LocalAiStudioActivity extends Activity {
                         try(ZipInputStream zip=new ZipInputStream(in)){
                             ZipEntry entry;int count=0;
                             while((entry=zip.getNextEntry())!=null){
+                                if(count==0&&FullModelRestore.accepts(entry)){
+                                    int restored=FullModelRestore.restore(getFilesDir(),zip,entry,index->
+                                        runOnUiThread(()->{if(!dead)status.setText("核对旧安装包模型 "+index+" / 6…");}));
+                                    runOnUiThread(()->{
+                                        if(dead)return;
+                                        busy=false;status.setText("6 个模型已就绪，本次恢复 "+restored+" 个。");
+                                        update();
+                                    });
+                                    return;
+                                }
                                 if(++count>10||entry.isDirectory())throw new IOException("模型包内容不符合要求");
                                 String n=entry.getName();int index=n.equals(LocalAiModels.NAMES[0])?0:n.equals(LocalAiModels.NAMES[1])?1:-1;
                                 if(index>=0){

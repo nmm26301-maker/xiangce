@@ -173,7 +173,19 @@ public final class AiUpscaleActivity extends Activity {
     private Bitmap beforePreview, afterPreview;
     private Upscaler.Result result;
     private File exportFile, streamedFile;
-    private Upscaler.StreamResult streamedResult;
+    private static final class StreamInfo {
+        final int width,height,scale;
+        final Upscaler.Model model;
+        final AutoRetouch adjustments;
+        StreamInfo(int width,int height,int scale,Upscaler.Model model,AutoRetouch adjustments){
+            this.width=width;this.height=height;this.scale=scale;this.model=model;this.adjustments=adjustments;
+        }
+    }
+    private StreamInfo streamedResult;
+    private FourXJob guarded;
+    private boolean useFourX(){
+        return selectedModel()==Upscaler.Model.FAST_PHOTO&&selectedScale()==4&&!adapted();
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -305,7 +317,9 @@ public final class AiUpscaleActivity extends Activity {
             .setNegativeButton("返回",null).setPositiveButton("清理",(d,w)->{
                 last.edit().clear().apply();updateControls();
                 worker.execute(()->{
-                    int count=Upscaler.clearResumeCache(resumeDir());
+                    int count=Upscaler.clearResumeCache(resumeDir())
+                        +Upscaler.clearResumeCache(new File(getCacheDir(),"ai-4x-cpu"))
+                        +Upscaler.clearResumeCache(new File(getCacheDir(),"ai-4x-gpu"));
                     runOnUiThread(()->{if(!destroyed&&!working){updateControls();status.setText("已清除上次参数和 "+count+" 份续算缓存。");}});
                 });
             }).show());root.addView(clearCache);
@@ -365,7 +379,7 @@ public final class AiUpscaleActivity extends Activity {
         if(!loaded||dimensions==null||scale==null||sourceMode==null)return;
         int factor=selectedScale();double ratio=adapted()?Math.min(1d,1600d/Math.max(width,height)):1d;
         long iw=Math.max(1,Math.round(width*ratio)),ih=Math.max(1,Math.round(height*ratio)),ow=iw*factor,oh=ih*factor;
-        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
+        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(useFourX()?(FourXPolicy.fits(width,height)?" · 原像素分块":"（超过 4 倍上限，请选 2 倍或省内存模式）"):ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
     }
     private Bitmap decodeFull(int factor) throws IOException{
         BitmapFactory.Options b=bounds();
@@ -440,10 +454,38 @@ public final class AiUpscaleActivity extends Activity {
         if(streaming&&selected==Upscaler.Model.PORTRAIT){status.setText("人像模式需要整图检测，请选择原始像素或省内存模式。");return;}
         final int sigma=selected==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
+        if(useFourX()&&!FourXPolicy.fits(width,height)){
+            status.setText("原图 "+width+" × "+height+"，4 倍超出分块上限。请选 2 倍或省内存模式。");
+            return;
+        }
         final int amount=strength.value();resultStrength=amount;
         final Selection[] area=selection;resultSelection=area;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
-        status.setText("正在读取处理输入…");updateControls();
+        status.setText("正在读取原图…");updateControls();
+        if(useFourX()){
+            remember();
+            guarded=new FourXJob(this,worker,source,width,height,amount,area,new FourXJob.Listener(){
+                @Override public void progress(String text,int done,int total){
+                    if(destroyed||cancel||!working)return;
+                    status.setText(text);
+                    progress.setIndeterminate(total<=0);
+                    if(total>0)progress.setProgress((int)(100L*done/total));
+                }
+                @Override public void failed(String text){
+                    guarded=null;if(!destroyed)finishWork(text);
+                }
+                @Override public void ready(File png,Bitmap visual,boolean cpu,int reused){
+                    guarded=null;
+                    if(destroyed||cancel){png.delete();visual.recycle();return;}
+                    streamedResult=new StreamInfo(width*4,height*4,4,selected,null);
+                    streamedFile=png;afterPreview=visual;split=false;showingResult=true;
+                    refreshPreview();last.edit().clear().apply();
+                    finishWork("4 倍完成 · "+(cpu?"CPU":"GPU")+" · "+(width*4)+" × "+(height*4)
+                        +(reused>0?" · 已续算 "+reused+" 块":"")+"，可另存 PNG。");
+                }
+            });
+            guarded.start(use==Upscaler.Backend.CPU);return;
+        }
         if(streaming){remember();processStream(selected,use,factor,sigma,amount,area);return;}
         worker.execute(()->{
             Bitmap input=null,preview=null;Upscaler.Result enhanced=null;
@@ -453,10 +495,11 @@ public final class AiUpscaleActivity extends Activity {
                 input=reduced?PhotoDecoder.decode(getContentResolver(),source,1600):decodeFull(factor);
                 if(cancel)throw new CancellationException();
                 try(Upscaler sdk=new Upscaler(this)){
+                    runOnUiThread(()->{if(!destroyed&&working&&!cancel)status.setText("已读取原图，正在加载模型 · "+(use==Upscaler.Backend.CPU?"CPU":"GPU 优先"));});
                     enhanced=sdk.enhance(input,new Upscaler.Options(selected,use,factor,scalable(selected)?160:64,4,32_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
-                        if(done==0||done==total||done%4==0)runOnUiThread(()->{
-                            if(destroyed||!working)return;
+                        if(done<=4||done==total||done%4==0)runOnUiThread(()->{
+                            if(destroyed||!working||cancel)return;
                             progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));if(retouch(selected))report.setText((scalable(selected)?"正在精修 · ":"自动修图中 · ")+(100L*done/total)+"%");
                             status.setText((actual==Upscaler.Backend.VULKAN?"GPU":"CPU")+" 正在处理 "+done+" / "+total+" 个区块");
                         });
@@ -482,10 +525,11 @@ public final class AiUpscaleActivity extends Activity {
                 file=staged(this,UUID.randomUUID().toString());
                 Upscaler.StreamResult r;
                 try(Upscaler sdk=new Upscaler(this)){
+                    runOnUiThread(()->{if(!destroyed&&working&&!cancel)status.setText("加载模型并检查分块缓存…");});
                     r=sdk.enhanceToPngResumable(getContentResolver(),source,file,resumeDir(),new Upscaler.Options(selected,backend,factor,scalable(selected)?160:96,4,64_000_000L,sigma).withStrength(amount).withSelections(area),(done,total,actual)->{
                         if(cancel)throw new CancellationException();
-                        if(done==0||done==total||done%4==0)runOnUiThread(()->{
-                            if(destroyed||!working)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));if(retouch(selected))report.setText((scalable(selected)?"正在精修 · ":"自动修图中 · ")+(100L*done/total)+"%");
+                        if(done<=4||done==total||done%4==0)runOnUiThread(()->{
+                            if(destroyed||!working||cancel)return;progress.setIndeterminate(false);progress.setProgress((int)(100L*done/total));if(retouch(selected))report.setText((scalable(selected)?"正在精修 · ":"自动修图中 · ")+(100L*done/total)+"%");
                             status.setText("原像素分块 "+done+" / "+total+" · "+actual);
                         });
                     });
@@ -499,7 +543,7 @@ public final class AiUpscaleActivity extends Activity {
                 final File ready=file;final Bitmap pv=visual;file=null;visual=null;
                 runOnUiThread(()->{
                     if(destroyed||cancel){ready.delete();pv.recycle();if(!destroyed)finishWork("已停止。用相同参数重试可复用缓存中完整的区块行。");return;}
-                    streamedFile=ready;streamedResult=r;afterPreview=pv;split=r.adjustments!=null;showingResult=true;refreshPreview();
+                    streamedFile=ready;streamedResult=new StreamInfo(r.width,r.height,r.scale,r.model,r.adjustments);afterPreview=pv;split=r.adjustments!=null;showingResult=true;refreshPreview();
                     last.edit().clear().apply();
                     finishWork("原像素分块完成 · 强度 "+amount+"%"+(r.reusedTiles>0?" · 已复用 "+r.reusedTiles+" 个区块":"")+" · "+modelName(r.model)+" · "+r.width+" × "+r.height+" · "+r.backend+"，请确认后另存。");
                 });
@@ -512,13 +556,21 @@ public final class AiUpscaleActivity extends Activity {
         float ratio=Math.min(1f,1000f/Math.max(input.getWidth(),input.getHeight()));
         return ratio==1f?input:Bitmap.createScaledBitmap(input,Math.max(1,Math.round(input.getWidth()*ratio)),Math.max(1,Math.round(input.getHeight()*ratio)),true);
     }
-    private void requestStop(){cancel=true;quick.setEnabled(false);Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，当前区块结束后生效…");}
+    private void requestStop(){
+        cancel=true;
+        if(guarded!=null){
+            guarded.stop();guarded=null;
+            finishWork("已停止，原片未改变。相同设置可复用已完成的区块行。");return;
+        }
+        quick.setEnabled(false);Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，当前区块结束后生效…");}
     private void finishWork(String msg){working=false;progress.setVisibility(View.GONE);status.setText(msg);updateControls();}
     private static String message(Throwable e){String s=e.getMessage();return s==null?e.getClass().getSimpleName():s;}
     private void updateControls(){
         boolean idle=loaded&&!working&&!saving;
         restoreSettings.setVisibility(idle&&sourceId!=null&&sourceId.equals(last.getString("source",""))?View.VISIBLE:View.GONE);
         String[] partial=idle?resumeDir().list():null;
+        if(idle&&(partial==null||partial.length==0))partial=new File(getCacheDir(),"ai-4x-cpu").list();
+        if(idle&&(partial==null||partial.length==0))partial=new File(getCacheDir(),"ai-4x-gpu").list();
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
         editArea.setEnabled(idle);studio.setEnabled(idle);hdRepair.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE&&!fixedSize());noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle&&!cpuOnly());
@@ -559,7 +611,7 @@ public final class AiUpscaleActivity extends Activity {
         if(stem.length()>80)stem=stem.substring(0,80);
         return (stem.isEmpty()?"FlipYear":stem)+(plan()!=null?"_Retouch_":"_AI_")+(result!=null?result.scale:streamedResult.scale)+"x_"+new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date())+".png";
     }
-    static File staged(Activity owner,String token) throws IOException{
+    static File staged(android.content.Context owner,String token) throws IOException{
         if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))throw new IOException("高清副本编号无效");
         File dir=new File(owner.getCacheDir(),"ai-upscale-results");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法创建高清副本目录");
         return new File(dir,token+".png");
@@ -661,7 +713,7 @@ public final class AiUpscaleActivity extends Activity {
         if(trialDialog!=null)trialDialog.dismiss();
         if(pixelZoom!=null)pixelZoom.dismiss();
         if(detailDialog!=null)detailDialog.dismiss();
-        destroyed=true;cancel=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
+        destroyed=true;cancel=true;if(guarded!=null){guarded.stop();guarded=null;}Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
         if(exportFile!=null)exportFile.delete();image.setImageDrawable(null);
         // Saving worker may still reference the result; do not recycle during an active write.
         if(!saving)clearResult();

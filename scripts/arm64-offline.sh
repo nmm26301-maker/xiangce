@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build after build-android.sh. Pass the archive of assets/extra-ai/*.onnx and the output directory.
+# Pass --lite-only or a verified extra-ai archive, followed by the output directory.
 set -euo pipefail
 : "${ANDROID_BUILD_TOOLS:?}"
 bt="$ANDROID_BUILD_TOOLS"
-extra=$(realpath "$1")
+if [[ "$1" = "--lite-only" ]]; then extra="$1"; else extra=$(realpath "$1"); fi
 output=$(realpath "$2")
 cd "$(dirname "$0")/.."
 version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("app/src/main/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
@@ -53,9 +53,11 @@ with ZipFile("build/unsigned.apk") as raw, ZipFile(sys.argv[1]) as packed:
 print("PASS",sys.argv[2],flush=True)
 PY
 }
-make_mobile Full &
-full=$!
+if [[ "$extra" != "--lite-only" ]]; then
+    make_mobile Full &
+    full=$!
+fi
 make_mobile Lite
 (cd "$output";zip -q -1 "$base-Lite.zip" "$base-Lite.apk";unzip -p "$base-Lite.zip" "$base-Lite.apk"|cmp - "$base-Lite.apk")
 echo ZIP_PASS
-wait "$full"
+if [[ -n "${full:-}" ]]; then wait "$full"; fi
