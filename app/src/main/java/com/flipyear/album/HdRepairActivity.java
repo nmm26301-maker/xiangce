@@ -21,6 +21,7 @@ public final class HdRepairActivity extends Activity {
     private volatile boolean dead,cancelled;
     private volatile Thread activeThread;
     private boolean busy,processing;
+    private PhotoWorkService.Handle backgroundWork;
     private Uri source,reference;
     private ExtraModels extras;
     private Button guide,clearGuide;
@@ -91,11 +92,7 @@ public final class HdRepairActivity extends Activity {
         preview=new RetouchView(this);preview.open=this::detail;preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xff15201d);root.addView(preview,new LinearLayout.LayoutParams(-1,dp(320)));
         status=label("读取并校验原片…",14);status.setTextColor(0xff276348);root.addView(status);
         smart=button(root,"一键自动修图",this::processAuto);
-        stop=button(root,"停止处理",()->{
-            cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();
-            if(fullJob!=null){fullJob.stop();fullJob=null;releaseFull();failed(new InterruptedException());return;}
-            stop.setEnabled(false);stage="正在结束当前区块…";showStage();
-        });
+        stop=button(root,"停止处理",this::stopProcessing);
         learn=button(root,"学习修图风格",this::learningMenu);
         huge=button(root,"原片超高清 · 8 至 20 倍",()->{
             Intent next=new Intent(this,AiUpscaleActivity.class);
@@ -202,6 +199,8 @@ public final class HdRepairActivity extends Activity {
     }
     private void learnFrom(java.util.List<Uri> uris,boolean pair){
         if(busy||original==null)return;
+        backgroundWork=PhotoWorkService.start(this,"FlipYear · AI 精修",this::stopProcessing,status,null);
+        if(backgroundWork==null)return;
         busy=true;processing=true;cancelled=false;started=android.os.SystemClock.elapsedRealtime();stage="正在学习样本…";timer.run();refresh();
         worker.execute(()->{
             activeThread=Thread.currentThread();
@@ -235,7 +234,12 @@ public final class HdRepairActivity extends Activity {
         try{Intent i=new Intent(request==EXPORT?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type);if(request==EXPORT)i.putExtra(Intent.EXTRA_TITLE,"FlipYear-HD-"+System.currentTimeMillis()+".png");startActivityForResult(i,request);}
         catch(ActivityNotFoundException e){status.setText("手机没有可用文件选择器。");}
     }
-    private void failed(Throwable e){runOnUiThread(()->{if(dead)return;status.removeCallbacks(timer);busy=false;processing=false;status.setText(cancelled?"已停止，原片保留。":"未完成："+message(e));cancelled=false;refresh();});}
+    private void stopProcessing(){
+        cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();
+        if(fullJob!=null){fullJob.stop();fullJob=null;releaseFull();failed(new InterruptedException());return;}
+        stop.setEnabled(false);stage="正在结束当前区块…";showStage();
+    }
+    private void failed(Throwable e){runOnUiThread(()->{if(dead)return;status.removeCallbacks(timer);if(backgroundWork!=null){backgroundWork.finish(false,null);backgroundWork=null;}busy=false;processing=false;status.setText(cancelled?"已停止，原片保留。":"未完成："+message(e));cancelled=false;refresh();});}
     private void post(String text){runOnUiThread(()->{if(!dead&&processing&&!cancelled){stage=text;showStage();}});}
     private void importModels(Uri uri){
         if(busy)return;busy=true;status.setText("正在复制、校验 SHA-256 及模型结构…");refresh();
@@ -376,6 +380,7 @@ public final class HdRepairActivity extends Activity {
         preview.setImageBitmap(e);preview.showSplit(original,e);
         if(previous!=null&&previous!=e)previous.recycle();
         dimensions.setText("当前结果 "+e.getWidth()+" × "+e.getHeight()+" · 已完成 "+steps+" 步 · 原片保留");
+        if(backgroundWork!=null){backgroundWork.finish(true,summary);backgroundWork=null;}
         busy=false;processing=false;status.setText(summary+" · "+seconds()+" 秒。双击查看细节。");refresh();
     }
     private void releaseFull(){
@@ -483,6 +488,6 @@ public final class HdRepairActivity extends Activity {
         if(data.getData()==null)return;
         if(req==LEARN_SAVE||req==LEARN_LOAD){styleBackup(data.getData(),req==LEARN_LOAD);return;}
         if(req==REFERENCE){reference=data.getData();refresh();}else if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
-    @Override public void onBackPressed(){if(busy){Toast.makeText(this,"请先等待或停止当前修复。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
-    @Override protected void onDestroy(){dead=true;status.removeCallbacks(timer);cancelled=true;if(fullJob!=null){fullJob.stop();fullJob=null;releaseFull();busy=false;}else if(fullBase!=null){releaseFull();}Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
+    @Override public void onBackPressed(){if(processing&&backgroundWork!=null){new AlertDialog.Builder(this).setMessage("精修可以继续在后台运行。").setNegativeButton("后台继续",(d,w)->moveTaskToBack(true)).setNeutralButton("留在这里",null).setPositiveButton("停止",(d,w)->stopProcessing()).show();return;}if(busy){Toast.makeText(this,"请先等待或停止当前修复。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
+    @Override protected void onDestroy(){if(backgroundWork!=null){backgroundWork.finish(false,null);backgroundWork=null;}dead=true;status.removeCallbacks(timer);cancelled=true;if(fullJob!=null){fullJob.stop();fullJob=null;releaseFull();busy=false;}else if(fullBase!=null){releaseFull();}Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
 }

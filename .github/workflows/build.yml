@@ -136,6 +136,19 @@ jobs:
           bash build-android.sh
           python3 upscale-sdk/tools/verify-apk.py "FlipYear-v$FLIPYEAR_VERSION.apk" upscale-sdk/dist/FlipYear-Upscale-SDK-1.21.0.aar
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "FlipYear-v$FLIPYEAR_VERSION.apk"
+      - name: Build signed arm64 Lite update
+        run: |
+          mkdir -p build/lite
+          ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0" bash scripts/arm64-offline.sh --lite-only build/lite
+      - name: Upload arm64 Lite update
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlipYear-v${{ env.FLIPYEAR_VERSION }}-arm64-Lite
+          path: |
+            build/lite/*.apk
+            build/lite/*.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload verified development APK
         uses: actions/upload-artifact@v4
         with:

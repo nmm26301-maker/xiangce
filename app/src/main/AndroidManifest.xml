@@ -1,4 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.flipyear.album" android:versionCode="62" android:versionName="2.26.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.flipyear.album" android:versionCode="63" android:versionName="2.27.0">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
@@ -6,6 +11,7 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <queries><package android:name="io.github.xororz.localdream"/><package android:name="de.duecki.calibraw"/></queries>
     <application android:label="FlipYear 相册书" android:theme="@style/AppTheme" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <service android:name=".PhotoWorkService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing"/>
         <service android:name=".FourXService" android:process=":four_gpu" android:exported="false" />
         <service android:name=".FourXService$Cpu" android:process=":four_cpu" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">

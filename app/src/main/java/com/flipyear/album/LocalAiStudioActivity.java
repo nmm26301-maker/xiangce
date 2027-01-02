@@ -21,6 +21,9 @@ public final class LocalAiStudioActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile boolean dead;
     private boolean busy;
+    private volatile boolean repairCancelled;
+    private volatile Thread repairThread;
+    private PhotoWorkService.Handle backgroundWork;
     private Uri input;
     private String book,date,name;
     private Bitmap original,output;
@@ -183,16 +186,23 @@ public final class LocalAiStudioActivity extends Activity {
         final float level=strength.getProgress()/100f;
         final Bitmap mask=canvas.mask.copy(Bitmap.Config.ARGB_8888,false);
         if(mask==null){status.setText("内存不足。");return;}
-        busy=true;status.setText("正在本地运行真实 ONNX 网络；较旧手机可能需要数分钟。");update();
+        backgroundWork=PhotoWorkService.start(this,"FlipYear · 局部 AI 修图",this::stopRepair,status,null);
+        if(backgroundWork==null){mask.recycle();return;}
+        repairCancelled=false;busy=true;status.setText("正在本地运行真实 ONNX 网络；切到后台也可继续。");update();
         worker.execute(()->{
+            repairThread=Thread.currentThread();
             try{
+                if(repairCancelled)throw new CancellationException();
                 File verified=extras.prepare(file,m==0?LocalAiModels.LAMA_SHA:LocalAiModels.SKIN_SHA,maxModelBytes(m));
+                if(repairCancelled)throw new CancellationException();
                 Bitmap edited=LocalAiModels.edit(original,mask,verified,m,level);
-                runOnUiThread(()->{if(dead){edited.recycle();return;}discard();output=edited;canvas.result=edited;canvas.preview=true;canvas.invalidate();busy=false;status.setText("本地推理完成。可切换原图或另存副本。");update();});
-            }catch(Exception|LinkageError|OutOfMemoryError e){failure(e);}
-            finally{mask.recycle();}
+                runOnUiThread(()->{if(dead){edited.recycle();return;}if(repairCancelled){edited.recycle();finishRepair(false,"已停止，原片保留。");return;}discard();output=edited;canvas.result=edited;canvas.preview=true;canvas.invalidate();finishRepair(true,"本地推理完成。可切换原图或另存副本。");});
+            }catch(Exception|LinkageError|OutOfMemoryError e){runOnUiThread(()->{if(!dead)finishRepair(false,repairCancelled?"已停止，原片保留。":"未完成："+err(e));});}
+            finally{mask.recycle();repairThread=null;Thread.interrupted();}
         });
     }
+    private void stopRepair(){repairCancelled=true;Thread t=repairThread;if(t!=null)t.interrupt();status.setText("正在停止，等待当前推理结束…");}
+    private void finishRepair(boolean ok,String message){if(backgroundWork!=null){backgroundWork.finish(ok,message);backgroundWork=null;}busy=false;status.setText(message);update();}
     private void createDocument(int req,String mime,String title){
         if(busy)return;
         try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE,title),req);}
@@ -264,6 +274,6 @@ public final class LocalAiStudioActivity extends Activity {
             }catch(Exception|OutOfMemoryError e){failure(e);}});
         }
     }
-    @Override public void onBackPressed(){if(busy){Toast.makeText(this,"正在运行或保存，请等待完成。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
-    @Override protected void onDestroy(){dead=true;worker.shutdown();if(!busy){discard();if(canvas.mask!=null)canvas.mask.recycle();if(original!=null)original.recycle();}super.onDestroy();}
+    @Override public void onBackPressed(){if(backgroundWork!=null){new AlertDialog.Builder(this).setMessage("局部修图可以继续在后台运行。").setNegativeButton("后台继续",(d,w)->moveTaskToBack(true)).setNeutralButton("留在这里",null).setPositiveButton("停止",(d,w)->stopRepair()).show();return;}if(busy){Toast.makeText(this,"正在运行或保存，请等待完成。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
+    @Override protected void onDestroy(){if(backgroundWork!=null){stopRepair();backgroundWork.finish(false,null);backgroundWork=null;}dead=true;worker.shutdown();if(!busy){discard();if(canvas.mask!=null)canvas.mask.recycle();if(original!=null)original.recycle();}super.onDestroy();}
 }

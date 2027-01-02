@@ -25,7 +25,7 @@ final class FourXJob {
     private final Bundle args=new Bundle();
     private final Handler main=new Handler(Looper.getMainLooper());
     private Attempt active;
-    private boolean stopped,skipPreview;
+    private boolean stopped,skipPreview,cooldown;
     private long start;
     FourXJob(Activity owner,Executor reader,Uri source,int w,int h,int strength,Selection[] selections,Listener listener){
         this(owner,reader,source,w,h,strength,selections,4,false,listener);
@@ -46,7 +46,11 @@ final class FourXJob {
     }
     FourXJob withoutPreview(){skipPreview=true;return this;}
     FourXJob smartDeep(boolean smart){args.putBoolean("smartDeep",smart);return this;}
-    void start(boolean cpu){start=SystemClock.elapsedRealtime();begin(cpu,false);}
+    void start(boolean cpu){
+        start=SystemClock.elapsedRealtime();
+        cooldown=!cpu&&RepairSpeedPolicy.recentGpuFailure(owner.getSharedPreferences("ai-backend-health",0).getLong("gpuFailedAt",0),System.currentTimeMillis());
+        begin(cpu||cooldown,false);
+    }
     private void begin(boolean cpu,boolean retry){
         Attempt task=new Attempt(cpu,retry);active=task;
         task.tick();
@@ -98,13 +102,16 @@ final class FourXJob {
         void fail(String reason,boolean inputError){
             if(!current())return;
             detach(true);active=null;
-            if(FourXPolicy.retry(cpu,stopped,inputError)){begin(true,true);return;}
+            if(FourXPolicy.retry(cpu,stopped,inputError)){
+                owner.getSharedPreferences("ai-backend-health",0).edit().putLong("gpuFailedAt",System.currentTimeMillis()).apply();
+                begin(true,true);return;
+            }
             listener.failed((reason==null||reason.isEmpty()?"高清处理未完成":reason)
                 +(inputError?"。请检查照片及可用空间。":"。可改用 2 倍或省内存模式。"));
         }
         void show(){
             long now=SystemClock.elapsedRealtime();
-            String label=retry?"GPU 未响应或失败，已切换 CPU":cpu?"CPU":args.getInt("factor",4)>4?"自动后端":"GPU";
+            String label=retry?"GPU 未响应或失败，已切换 CPU":cooldown?"GPU 近期失败，直接使用 CPU":cpu?"CPU":args.getInt("factor",4)>4?"自动后端":"GPU";
             long wait=now-changed;
             String hint=!cpu&&!finishing&&wait>=5000?" · "+Math.max(1,(FourXPolicy.limit(cpu,done)-wait+999)/1000)+" 秒无进展后切 CPU":"";
             listener.progress(label+" · "+phase+" · 已用 "+(now-start)/1000+" 秒"+hint,done,total);

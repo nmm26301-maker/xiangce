@@ -21,3 +21,6 @@ java -Xmx128m -cp "$test_dir" com.flipyear.album.EncryptedArchiveTest
 java -Xmx64m -cp "$test_dir" com.flipyear.album.LargeCheck
 java -Xmx64m -cp "$test_dir" com.flipyear.album.StyleCheck
 java -Xmx64m -cp "$test_dir" com.flipyear.album.QualityCheck
+
+java com.sun.tools.javac.Main --release 8 -d "$test_dir" app/src/main/java/com/flipyear/album/{RepairSpeedPolicy,LargePng}.java tests/speed/SpeedCheck.java
+java -cp "$test_dir" com.flipyear.album.SpeedCheck

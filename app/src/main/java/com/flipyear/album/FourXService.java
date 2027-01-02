@@ -48,6 +48,7 @@ public class FourXService extends Service {
     private void render(Bundle args,Messenger reply){
         int event=FAIL,reused=0;
         String note=null;
+        RepairSpeedPolicy.ProgressGate gate=new RepairSpeedPolicy.ProgressGate();
         try{
             Uri source=Uri.parse(args.getString("uri",""));
             File output=AiUpscaleActivity.staged(this,args.getString("token"));
@@ -70,7 +71,7 @@ public class FourXService extends Service {
             if(factor>4){
                 LargeScaleRenderer.render(this,source,output,args.getInt("width"),args.getInt("height"),factor,
                     args.getInt("strength"),args.getBoolean("deep"),args.getBoolean("smartDeep"),areas,cpu,(done,total,label)->{
-                        check();send(reply,PROGRESS,done,total,label);
+                        check();if(gate.send(SystemClock.elapsedRealtime(),done,total))send(reply,PROGRESS,done,total,label);
                     },this::check);
             }else{
             if(factor!=1&&factor!=2&&factor!=4)throw new IOException("倍率无效");
@@ -83,7 +84,7 @@ public class FourXService extends Service {
                 Upscaler.StreamResult r=sdk.enhanceToPngResumable(getContentResolver(),source,output,
                     new File(getCacheDir(),cpu?"ai-4x-cpu":"ai-4x-gpu"),options,(done,total,backend)->{
                         check();
-                        send(reply,PROGRESS,done,total,null);
+                        if(gate.send(SystemClock.elapsedRealtime(),done,total))send(reply,PROGRESS,done,total,null);
                     });
                 if(r.width!=args.getInt("width")*factor||r.height!=args.getInt("height")*factor)
                     throw new IOException("原图尺寸已变化，请重新打开");

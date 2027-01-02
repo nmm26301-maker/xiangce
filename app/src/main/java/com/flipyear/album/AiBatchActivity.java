@@ -28,6 +28,7 @@ import java.text.SimpleDateFormat;
 /** Sequential batch processing of explicitly selected original photos; independent PNG copies only. */
 public final class AiBatchActivity extends Activity {
     static final int REQUEST=223;
+    private PhotoWorkService.Handle backgroundWork;
     static final String ITEMS="batchItems", RESULTS="batchResults";
     private final ArrayList<String> bookIds=new ArrayList<>(),targets=new ArrayList<>();
     private final ArrayList<Integer> rooms=new ArrayList<>();
@@ -406,10 +407,12 @@ public final class AiBatchActivity extends Activity {
                 .put("scale",scale.getSelectedItemPosition()).put("noise",noise.getSelectedItemPosition())
                 .put("strength",options.strength).put("backend",backend.getSelectedItemPosition());
         }catch(Exception error){status.setText("无法准备任务清单");return;}
+        backgroundWork=PhotoWorkService.start(this,"FlipYear · 批量修图",this::cancel,status,overall);
+        if(backgroundWork==null)return;
         clearUndo();restored=false;paused=false;stopped=false;busy=true;overall.setProgress(0);photo.setProgress(0);log.setText("");refresh();status.setText("准备处理 "+selected.size()+" 张照片…");
         worker.execute(()->{
             try{checkpoint.start(job);}
-            catch(IOException e){runOnUiThread(()->{if(!destroyed){busy=false;refresh();status.setText(shortMessage(e));}});return;}
+            catch(IOException e){runOnUiThread(()->{if(!destroyed){endBackground(false,null);busy=false;refresh();status.setText(shortMessage(e));}});return;}
             JSONArray manifest=new JSONArray();int success=0,failed=0,completed=0;running=Thread.currentThread();
             try(Upscaler sdk=new Upscaler(this)){
                 for(Item item:selected){
@@ -445,6 +448,7 @@ public final class AiBatchActivity extends Activity {
                         for(int k=0;k<manifest.length();k++)try{AiUpscaleActivity.staged(this,manifest.getJSONObject(k).getString("token")).delete();}catch(Exception ignored){}
                         return;
                     }
+                    endBackground(!interrupted&&ok>0,"批量修图完成 · 成功 "+ok+" 张 · 失败 "+bad+" 张");
                     if(album&&manifest.length()>0){
                         setResult(RESULT_OK,new Intent().putExtra(AiUpscaleActivity.BOOK,book).putExtra(RESULTS,manifest.toString()));
                         if(bad>0||done<selected.size())Toast.makeText(this,"准备导入 "+ok+" 张，失败 "+bad+" 张，未处理 "+(selected.size()-done)+" 张",Toast.LENGTH_LONG).show();
@@ -486,7 +490,8 @@ public final class AiBatchActivity extends Activity {
             if(tracked)checkpoint.completePhone(key,success);
         }
     }
+    private void endBackground(boolean success,String message){if(backgroundWork!=null){backgroundWork.finish(success,message);backgroundWork=null;}}
     private void cancel(){stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}pause.setEnabled(false);Thread t=running;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，已经保存的照片将保留…");}
-    @Override public void onBackPressed(){if(!busy){super.onBackPressed();return;}new AlertDialog.Builder(this).setMessage("停止当前批次并返回？已处理的照片将按所选位置保存。").setNegativeButton("继续",null).setPositiveButton("停止并返回",(d,w)->{exitAfterStop=true;cancel();}).show();}
-    @Override protected void onDestroy(){destroyed=true;if(editor!=null)editor.dismiss();if(review!=null)review.dismiss();if(copyDialog!=null)copyDialog.dismiss();stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}Thread t=running;if(t!=null)t.interrupt();worker.shutdown();super.onDestroy();}
+    @Override public void onBackPressed(){if(!busy){super.onBackPressed();return;}new AlertDialog.Builder(this).setMessage("可以在后台继续处理本批照片，已完成的照片将保留。").setNegativeButton("后台继续",(d,w)->moveTaskToBack(true)).setNeutralButton("留在这里",null).setPositiveButton("停止并返回",(d,w)->{exitAfterStop=true;cancel();}).show();}
+    @Override protected void onDestroy(){endBackground(false,null);destroyed=true;if(editor!=null)editor.dismiss();if(review!=null)review.dismiss();if(copyDialog!=null)copyDialog.dismiss();stopped=true;synchronized(pauseLock){paused=false;pauseLock.notifyAll();}Thread t=running;if(t!=null)t.interrupt();worker.shutdown();super.onDestroy();}
 }

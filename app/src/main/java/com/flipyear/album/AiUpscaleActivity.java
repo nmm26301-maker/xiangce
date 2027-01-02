@@ -107,6 +107,7 @@ public final class AiUpscaleActivity extends Activity {
     private volatile Thread activeThread;
     private volatile boolean cancel, destroyed;
     private boolean working, saving, loaded, showingResult;
+    private PhotoWorkService.Handle backgroundWork;
     private Uri source;
     private String sourceId, target, date, name, hash;
     private long expectedBytes;
@@ -482,6 +483,8 @@ public final class AiUpscaleActivity extends Activity {
         }
         final int amount=strength.value();resultStrength=amount;
         final Selection[] area=selection;resultSelection=area;
+        backgroundWork=PhotoWorkService.start(this,"FlipYear · AI 高清化",this::requestStop,status,progress);
+        if(backgroundWork==null)return;
         clearResult();working=true;cancel=false;progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);
         status.setText("正在读取原图…");updateControls();
         if(useFourX()){
@@ -586,7 +589,7 @@ public final class AiUpscaleActivity extends Activity {
             finishWork("已停止，原片未改变。相同设置可复用已完成的区块行。");return;
         }
         quick.setEnabled(false);Thread t=activeThread;if(t!=null)t.interrupt();stop.setEnabled(false);status.setText("正在停止，当前区块结束后生效…");}
-    private void finishWork(String msg){working=false;progress.setVisibility(View.GONE);status.setText(msg);updateControls();}
+    private void finishWork(String msg){if(backgroundWork!=null){backgroundWork.finish(hasResult()&&!cancel,msg);backgroundWork=null;}working=false;progress.setVisibility(View.GONE);status.setText(msg);updateControls();}
     private static String message(Throwable e){String s=e.getMessage();return s==null?e.getClass().getSimpleName():s;}
     private void updateControls(){
         boolean idle=loaded&&!working&&!saving;
@@ -731,7 +734,7 @@ public final class AiUpscaleActivity extends Activity {
     @Override public void onBackPressed(){
         if(saving){Toast.makeText(this,"请等待 PNG 保存完成",Toast.LENGTH_SHORT).show();return;}
         if(working){
-            new android.app.AlertDialog.Builder(this).setMessage("停止高清化并返回？原片不会改变。").setNegativeButton("继续处理",null)
+            new android.app.AlertDialog.Builder(this).setMessage("可切到后台继续高清化，原片不会改变。").setNegativeButton("后台继续",(d,w)->moveTaskToBack(true)).setNeutralButton("留在这里",null)
                 .setPositiveButton("停止并返回",(d,w)->{requestStop();finish();}).show();
         }else super.onBackPressed();
     }
@@ -740,7 +743,7 @@ public final class AiUpscaleActivity extends Activity {
         if(trialDialog!=null)trialDialog.dismiss();
         if(pixelZoom!=null)pixelZoom.dismiss();
         if(detailDialog!=null)detailDialog.dismiss();
-        destroyed=true;cancel=true;if(guarded!=null){guarded.stop();guarded=null;}Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
+        if(backgroundWork!=null){backgroundWork.finish(false,null);backgroundWork=null;}destroyed=true;cancel=true;if(guarded!=null){guarded.stop();guarded=null;}Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();
         if(exportFile!=null)exportFile.delete();image.setImageDrawable(null);
         // Saving worker may still reference the result; do not recycle during an active write.
         if(!saving)clearResult();

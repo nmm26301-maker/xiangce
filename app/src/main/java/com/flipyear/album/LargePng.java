@@ -47,6 +47,25 @@ final class LargePng {
         int ag=((((a>>>8)&m)*u+((b>>>8)&m)*t+0x00800080)>>>8)&m;
         return rb|(ag<<8);
     }
+    /** Horizontal interpolation is reused for vertically adjacent rows in a smart skip tile. */
+    static void interpolateCore(java.util.List<int[]> rows,int first,int[] output,int stride,
+                                int gx,int gy,int width,int height,Axis x,Axis y,Runnable check){
+        int[] upper=new int[width],lower=new int[width];int a=-1,b=-1;
+        for(int j=0;j<height;j++){
+            if((j&63)==0)check.run();
+            int yy=gy+j,top=y.left[yy],bottom=y.right[yy];
+            if(top!=a){
+                if(top==b){int[] swap=upper;upper=lower;lower=swap;a=b;b=-1;}
+                else{horizontal(rows.get(top-first),upper,gx,width,x);a=top;}
+            }
+            if(bottom!=b&&bottom!=a){horizontal(rows.get(bottom-first),lower,gx,width,x);b=bottom;}
+            int[] bottomRow=bottom==a?upper:lower;int f=y.frac[yy],offset=j*stride+gx;
+            for(int i=0;i<width;i++)output[offset+i]=mix(upper[i],bottomRow[i],f);
+        }
+    }
+    private static void horizontal(int[] source,int[] out,int gx,int width,Axis axis){
+        for(int i=0;i<width;i++){int xx=gx+i;out[i]=mix(source[axis.left[xx]],source[axis.right[xx]],axis.frac[xx]);}
+    }
     static final class Axis {
         final int[] left,right,frac;
         Axis(int src,int dst){

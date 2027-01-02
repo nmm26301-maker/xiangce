@@ -179,6 +179,7 @@ final class LargeScaleRenderer {
     }
     private static void fillCore(ArrayList<int[]> rows,int first,int[] strip,int ow,int oh,int gx,int gy,int cw,int ch,int scale,
                                  LargePng.Axis x,LargePng.Axis y,boolean neural,Runnable check){
+        if(!neural){LargePng.interpolateCore(rows,first,strip,ow,gx,gy,cw,ch,x,y,check);return;}
         for(int j=0;j<ch;j++){
             if((j&63)==0)check.run();
             int yy=gy+j;int[] top=rows.get(y.left[yy]-first),bottom=rows.get(y.right[yy]-first);int f=y.frac[yy];
