@@ -113,6 +113,7 @@ public final class AiUpscaleActivity extends Activity {
     private int width,height;
     private TextView status, dimensions, previewLabel;
     private Spinner model, scale, sourceMode, backend, noise;
+    private CheckBox deepScale;
     private LinearLayout noiseField;
     private StrengthControl strength;
     private int resultStrength=100;
@@ -155,12 +156,12 @@ public final class AiUpscaleActivity extends Activity {
         }
         edit.putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
             .putInt("scale",scale.getSelectedItemPosition()).putInt("backend",backend.getSelectedItemPosition())
-            .putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
+            .putBoolean("deep",deepScale!=null&&deepScale.isChecked()).putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
     }
     private void loadSettings(){
         if(!loaded||working||saving||!sourceId.equals(last.getString("source","")))return;
         model.setSelection(last.getInt("model",0));scale.setSelection(last.getInt("scale",0));
-        backend.setSelection(last.getInt("backend",0));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
+        backend.setSelection(last.getInt("backend",0));deepScale.setChecked(last.getBoolean("deep",false));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
         try{
             int n=last.getInt("areas",last.contains("l")?1:0);
             if(n<0||n>Selection.LIMIT)throw new IllegalArgumentException();
@@ -192,7 +193,7 @@ public final class AiUpscaleActivity extends Activity {
     private StreamInfo streamedResult;
     private FourXJob guarded;
     private boolean useFourX(){
-        return selectedModel()==Upscaler.Model.FAST_PHOTO&&selectedScale()==4&&!adapted();
+        return selectedScale()>4||selectedModel()==Upscaler.Model.FAST_PHOTO&&selectedScale()==4&&!adapted();
     }
 
     @Override public void onCreate(Bundle state) {
@@ -206,6 +207,7 @@ public final class AiUpscaleActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         last=getSharedPreferences("ai-stream-options",0);
         buildUi();
+        if(getIntent().getBooleanExtra("hugeDefault",false)){model.setSelection(0);scale.setSelection(3);sourceMode.setSelection(2);}
         try { source=OriginalMedia.photoUri(this,sourceId); }
         catch(Exception e){ status.setText(e.getMessage()); return; }
         loadSource();
@@ -300,8 +302,10 @@ public final class AiUpscaleActivity extends Activity {
             }
         });
         strength.allow(false);root.addView(strength);
-        root.addView(text("精修使用 AI 恢复全图细节，可能生成纹理。自然档处理更快。可选原尺寸、2 倍或 4 倍。",13));
-        addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍"});
+        root.addView(text("精修使用 AI 恢复全图细节，可能生成纹理。自然档处理更快。支持原尺寸至 20 倍。超高倍率按行输出，避免一次占用大内存。",13));
+        addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍","8 倍","10 倍","12 倍","16 倍","20 倍"});
+        deepScale=new CheckBox(this);deepScale.setText("二次 AI 重建（更细致，明显较慢；仅全图）");deepScale.setVisibility(View.GONE);root.addView(deepScale);
+        deepScale.setOnCheckedChangeListener((b,on)->updateEstimate());
         noiseField=new LinearLayout(this);noiseField.setOrientation(LinearLayout.VERTICAL);
         noise=new Spinner(this);
         addField(noiseField,"降噪强度",noise,new String[]{"轻微 · 10","适中 · 25","较强 · 50","强 · 75"});
@@ -320,7 +324,7 @@ public final class AiUpscaleActivity extends Activity {
             .setNegativeButton("返回",null).setPositiveButton("清理",(d,w)->{
                 last.edit().clear().apply();updateControls();
                 worker.execute(()->{
-                    int count=Upscaler.clearResumeCache(resumeDir())
+                    int count=LargeScaleRenderer.clear(new File(getCacheDir(),"huge-ai-bases"))+Upscaler.clearResumeCache(resumeDir())
                         +Upscaler.clearResumeCache(new File(getCacheDir(),"ai-4x-cpu"))
                         +Upscaler.clearResumeCache(new File(getCacheDir(),"ai-4x-gpu"));
                     runOnUiThread(()->{if(!destroyed&&!working){updateControls();status.setText("已清除上次参数和 "+count+" 份续算缓存。");}});
@@ -364,7 +368,7 @@ public final class AiUpscaleActivity extends Activity {
         try(InputStream in=getContentResolver().openInputStream(source)){return new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);}
         catch(Exception e){return ExifInterface.ORIENTATION_NORMAL;}
     }
-    private int selectedScale(){if(fixedSize()||selectedModel()==Upscaler.Model.DENOISE)return 1;int i=scale==null?0:scale.getSelectedItemPosition();return i==2?4:i==1?2:1;}
+    private int selectedScale(){if(fixedSize()||selectedModel()==Upscaler.Model.DENOISE)return 1;int i=scale==null?0:scale.getSelectedItemPosition();return LargeScaleRenderer.SCALES[Math.max(0,Math.min(i,LargeScaleRenderer.SCALES.length-1))];}
     private boolean streaming(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==2;}
     private boolean hasResult(){return result!=null||streamedResult!=null;}
     private boolean adapted(){return sourceMode!=null&&sourceMode.getSelectedItemPosition()==1;}
@@ -380,8 +384,16 @@ public final class AiUpscaleActivity extends Activity {
             if(start!=null)start.setText(autoMode()?"开始修图":"开始高清化");
         }
         if(!loaded||dimensions==null||scale==null||sourceMode==null)return;
-        int factor=selectedScale();double ratio=adapted()?Math.min(1d,1600d/Math.max(width,height)):1d;
+        int factor=selectedScale();
+        if(trial!=null)trial.setText(factor>4?"先试一小块 · 4 倍":"先试一小块");
+        if(deepScale!=null){deepScale.setVisibility(factor>4?View.VISIBLE:View.GONE);deepScale.setEnabled(!working&&!saving&&selection.length==0);}
+        double ratio=adapted()&&factor<=4?Math.min(1d,1600d/Math.max(width,height)):1d;
         long iw=Math.max(1,Math.round(width*ratio)),ih=Math.max(1,Math.round(height*ratio)),ow=iw*factor,oh=ih*factor;
+        if(factor>4){
+            dimensions.setText("原图 "+width+" × "+height+"   →   "+ow+" × "+oh+
+                (LargeScaleRenderer.fits(width,height,factor)?(deepScale.isChecked()&&selection.length==0?" · 二次 AI 后输出":" · 4 倍 AI 后精确放大"):" · 超过分块安全上限"));
+            return;
+        }
         dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(useFourX()?(FourXPolicy.fits(width,height)?" · 原像素分块":"（超过 4 倍上限，请选 2 倍或省内存模式）"):ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
     }
     private Bitmap decodeFull(int factor) throws IOException{
@@ -444,8 +456,8 @@ public final class AiUpscaleActivity extends Activity {
             status.setText("局部试算需要原始像素，且不支持整图人脸检测。请换用原始像素和其他模型。");return;
         }
         int sigma=selectedModel()==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
-        Upscaler.Options options=new Upscaler.Options(selectedModel(),backend.getSelectedItemPosition()==1?
-            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,selectedScale(),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value()).withSelections(selection);
+        Upscaler.Options options=new Upscaler.Options(selectedScale()>4?Upscaler.Model.FAST_PHOTO:selectedModel(),backend.getSelectedItemPosition()==1?
+            Upscaler.Backend.CPU:Upscaler.Backend.AUTO,Math.min(4,selectedScale()),streaming()?96:64,4,64_000_000L,sigma).withStrength(strength.value()).withSelections(selection);
         trialDialog=new TrialDialog(this,worker,source,beforePreview,options,strength::value,()->{
             if(!destroyed)process();
         });
@@ -453,10 +465,13 @@ public final class AiUpscaleActivity extends Activity {
     private void process(){
         if(!loaded||working||saving)return;
         final int factor=selectedScale();final boolean reduced=adapted(),streaming=streaming();
-        final Upscaler.Model selected=selectedModel();
-        if(streaming&&selected==Upscaler.Model.PORTRAIT){status.setText("人像模式需要整图检测，请选择原始像素或省内存模式。");return;}
+        final Upscaler.Model selected=factor>4?Upscaler.Model.FAST_PHOTO:selectedModel();
+        if(factor<=4&&streaming&&selected==Upscaler.Model.PORTRAIT){status.setText("人像模式需要整图检测，请选择原始像素或省内存模式。");return;}
         final int sigma=selected==Upscaler.Model.DENOISE?new int[]{10,25,50,75}[Math.max(0,noise.getSelectedItemPosition())]:25;
         final Upscaler.Backend use=backend.getSelectedItemPosition()==1?Upscaler.Backend.CPU:Upscaler.Backend.AUTO;
+        if(factor>4&&!LargeScaleRenderer.fits(width,height,factor)){
+            status.setText("超出安全上限（最长边 32768，6.4 亿像素）。请降低倍率或裁剪后重试。");return;
+        }
         if(useFourX()&&!FourXPolicy.fits(width,height)){
             status.setText("原图 "+width+" × "+height+"，4 倍超出分块上限。请选 2 倍或省内存模式。");
             return;
@@ -467,7 +482,7 @@ public final class AiUpscaleActivity extends Activity {
         status.setText("正在读取原图…");updateControls();
         if(useFourX()){
             remember();
-            guarded=new FourXJob(this,worker,source,width,height,amount,area,new FourXJob.Listener(){
+            guarded=new FourXJob(this,worker,source,width,height,amount,area,factor,deepScale.isChecked()&&area.length==0,new FourXJob.Listener(){
                 @Override public void progress(String text,int done,int total){
                     if(destroyed||cancel||!working)return;
                     status.setText(text);
@@ -480,10 +495,10 @@ public final class AiUpscaleActivity extends Activity {
                 @Override public void ready(File png,Bitmap visual,boolean cpu,int reused){
                     guarded=null;
                     if(destroyed||cancel){png.delete();visual.recycle();return;}
-                    streamedResult=new StreamInfo(width*4,height*4,4,selected,null);
+                    streamedResult=new StreamInfo(width*factor,height*factor,factor,selected,null);
                     streamedFile=png;afterPreview=visual;split=false;showingResult=true;
                     refreshPreview();last.edit().clear().apply();
-                    finishWork("4 倍完成 · "+(cpu?"CPU":"GPU")+" · "+(width*4)+" × "+(height*4)
+                    finishWork(factor+" 倍完成 · "+(factor>4?"分块导出":cpu?"CPU":"GPU")+" · "+(width*factor)+" × "+(height*factor)
                         +(reused>0?" · 已续算 "+reused+" 块":"")+"，可另存 PNG。");
                 }
             });
@@ -538,7 +553,7 @@ public final class AiUpscaleActivity extends Activity {
                     });
                 }
                 if(cancel)throw new CancellationException();
-                if(file.length()<=0||file.length()>AlbumArchive.MAX_VIDEO)throw new IOException("高清 PNG 超出安全容量");
+                if(file.length()<=0||file.length()>LargePng.LIMIT)throw new IOException("高清 PNG 超出安全容量");
                 BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=1;
                 while(Math.max(r.width,r.height)/o.inSampleSize>1200)o.inSampleSize*=2;
                 visual=BitmapFactory.decodeFile(file.getAbsolutePath(),o);
@@ -574,6 +589,8 @@ public final class AiUpscaleActivity extends Activity {
         String[] partial=idle?resumeDir().list():null;
         if(idle&&(partial==null||partial.length==0))partial=new File(getCacheDir(),"ai-4x-cpu").list();
         if(idle&&(partial==null||partial.length==0))partial=new File(getCacheDir(),"ai-4x-gpu").list();
+        if(idle&&(partial==null||partial.length==0))partial=new File(getCacheDir(),"huge-ai-bases").list();
+        if(deepScale!=null)deepScale.setEnabled(idle&&selection.length==0);
         clearCache.setVisibility(idle&&(last.contains("source")||(partial!=null&&partial.length>0))?View.VISIBLE:View.GONE);
         editArea.setEnabled(idle);studio.setEnabled(idle);hdRepair.setEnabled(idle);strength.allow(idle);boolean current=resultStrength==strength.value()&&sameArea();
         trial.setEnabled(idle);start.setEnabled(idle);stop.setEnabled(working&&!cancel);model.setEnabled(idle);scale.setEnabled(idle&&selectedModel()!=Upscaler.Model.DENOISE&&!fixedSize());noise.setEnabled(idle);sourceMode.setEnabled(idle);backend.setEnabled(idle&&!cpuOnly());
@@ -593,7 +610,7 @@ public final class AiUpscaleActivity extends Activity {
         else if(plan()!=null)report.setText(!current?"选区或强度已变化，请重新修图":resultStrength==0?"强度为 0，保留原图":hdResult()?((resultSelection.length==0?"全图":"选区")+(rendered()==Upscaler.Model.RETOUCH_AI?"AI 精修":rendered()==Upscaler.Model.RETOUCH_FINE?"精修":"重建")+" · "+(streamedResult!=null?streamedResult.scale:result.scale)+" 倍 · "+(rendered()==Upscaler.Model.RETOUCH_AI?"原片校色 · AI 细节恢复":rendered()==Upscaler.Model.RETOUCH_FINE?"柔和光色 · 细化纹理":adjustments(plan()))):adjustments(plan()));
         else report.setText(status.getText());
         enlarge.setEnabled(idle);enlarge.setVisibility(plan()!=null&&!current?View.GONE:View.VISIBLE);
-        detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty());savePhone.setEnabled(idle&&current&&hasResult());
+        detail.setEnabled(idle&&hasResult());compare.setEnabled(afterPreview!=null&&!working&&!saving);saveAlbum.setEnabled(idle&&current&&hasResult()&&!target.isEmpty()&&(streamedFile==null||streamedFile.length()<=AlbumArchive.MAX_VIDEO));savePhone.setEnabled(idle&&current&&hasResult());
     }
     private void refreshPreview(){
         image.showSplit(split?beforePreview:null,split?afterPreview:null);
@@ -625,16 +642,17 @@ public final class AiUpscaleActivity extends Activity {
             if(!file.createNewFile())throw new IOException("高清副本重复");
             try(FileOutputStream out=new FileOutputStream(file)){
                 if(r!=null)r.writePng(out);
-                else if(streamedFile!=null)try(InputStream in=new FileInputStream(streamedFile)){OriginalBytes.transfer(in,out,AlbumArchive.MAX_VIDEO);}
+                else if(streamedFile!=null)try(InputStream in=new FileInputStream(streamedFile)){OriginalBytes.transfer(in,out,LargePng.LIMIT);}
                 else throw new IOException("没有可保存结果");
                 out.getFD().sync();
             }
-            if(file.length()<=0||file.length()>AlbumArchive.MAX_VIDEO)throw new IOException("高清 PNG 文件超出安全容量");
+            if(file.length()<=0||file.length()>LargePng.LIMIT)throw new IOException("高清 PNG 文件超出安全容量");
             return file;
         }catch(IOException|RuntimeException|OutOfMemoryError e){file.delete();throw e;}
     }
     private void saveToAlbum(){
         if(!hasResult()||saving||working||target.isEmpty())return;
+        if(streamedFile!=null&&streamedFile.length()>AlbumArchive.MAX_VIDEO){status.setText("超过相册单张容量，请另存到手机");return;}
         final Upscaler.Result r=result;final String title=outputName();saving=true;updateControls();status.setText("正在生成独立 PNG 副本…");
         worker.execute(()->{
             String token=UUID.randomUUID().toString();File f=null;
@@ -654,9 +672,10 @@ public final class AiUpscaleActivity extends Activity {
         if(!hasResult()||saving||working)return;
         final Upscaler.Result r=result;final String title=outputName();saving=true;updateControls();status.setText("正在生成独立 PNG 副本…");
         worker.execute(()->{
-            File f=null;Uri destination=null;
+            File f=null;Uri destination=null;boolean borrowed=false;
             try{
-                f=writeStaged(r,UUID.randomUUID().toString());
+                if(Build.VERSION.SDK_INT>=29&&streamedFile!=null){f=streamedFile;borrowed=true;}
+                else f=writeStaged(r,UUID.randomUUID().toString());
                 if(Build.VERSION.SDK_INT>=29){
                     ContentValues values=new ContentValues();values.put(MediaStore.Images.Media.DISPLAY_NAME,title);
                     values.put(MediaStore.Images.Media.MIME_TYPE,"image/png");values.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/FlipYear");values.put(MediaStore.Images.Media.IS_PENDING,1);
@@ -679,16 +698,16 @@ public final class AiUpscaleActivity extends Activity {
             }catch(Exception|OutOfMemoryError e){
                 if(destination!=null)try{getContentResolver().delete(destination,null,null);}catch(Exception ignored){}
                 runOnUiThread(()->savedPhone("未保存："+message(e)));
-            }finally{if(f!=null)f.delete();}
+            }finally{if(f!=null&&!borrowed)f.delete();}
         });
     }
     private void copyToUri(File f,Uri dest)throws IOException{
         OriginalBytes.Identity identity;
         try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(dest,"wt")){
             if(out==null)throw new IOException("无法写入手机照片");
-            identity=OriginalBytes.transfer(in,out,AlbumArchive.MAX_VIDEO);
+            identity=OriginalBytes.transfer(in,out,LargePng.LIMIT);
         }
-        try(InputStream in=getContentResolver().openInputStream(dest)){OriginalBytes.transfer(in,null,AlbumArchive.MAX_VIDEO).require(identity.size,identity.checksum);}
+        try(InputStream in=getContentResolver().openInputStream(dest)){OriginalBytes.transfer(in,null,LargePng.LIMIT).require(identity.size,identity.checksum);}
     }
     private void savedPhone(String value){if(destroyed)return;saving=false;status.setText(value);updateControls();if(plan()!=null)report.setText(value);}
     @Override protected void onActivityResult(int code,int resultCode,Intent data){

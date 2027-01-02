@@ -27,7 +27,11 @@ final class FourXJob {
     private boolean stopped;
     private long start;
     FourXJob(Activity owner,Executor reader,Uri source,int w,int h,int strength,Selection[] selections,Listener listener){
+        this(owner,reader,source,w,h,strength,selections,4,false,listener);
+    }
+    FourXJob(Activity owner,Executor reader,Uri source,int w,int h,int strength,Selection[] selections,int factor,boolean deep,Listener listener){
         this.owner=owner;this.reader=reader;this.listener=listener;
+        args.putInt("factor",factor);args.putBoolean("deep",deep);
         args.putString("uri",source.toString());args.putInt("strength",strength);
         args.putInt("width",w);args.putInt("height",h);args.putInt("count",selections.length);
         for(int i=0;i<selections.length;i++){
@@ -82,7 +86,7 @@ final class FourXJob {
             }
             if(bound){owner.unbindService(this);bound=false;}
             remote=null;
-            if(discard&&file!=null)file.delete();
+            if(discard&&file!=null){file.delete();LargeScaleRenderer.preview(file).delete();}
         }
         void fail(String reason,boolean inputError){
             if(!current())return;
@@ -93,7 +97,7 @@ final class FourXJob {
         }
         void show(){
             long now=SystemClock.elapsedRealtime();
-            String label=retry?"GPU 未响应或失败，已切换 CPU":cpu?"CPU":"GPU";
+            String label=retry?"GPU 未响应或失败，已切换 CPU":cpu?"CPU":args.getInt("factor",4)>4?"自动后端":"GPU";
             long wait=now-changed;
             String hint=!cpu&&!finishing&&wait>=5000?" · "+Math.max(1,(FourXPolicy.limit(cpu,done)-wait+999)/1000)+" 秒无进展后切 CPU":"";
             listener.progress(label+" · "+phase+" · 已用 "+(now-start)/1000+" 秒"+hint,done,total);
@@ -111,9 +115,10 @@ final class FourXJob {
             switch(m.what){
                 case FourXService.PREPARE:phase="加载模型并检查续算缓存";break;
                 case FourXService.PROGRESS:
-                    if(m.arg1>done)changed=SystemClock.elapsedRealtime();
+                    changed=SystemClock.elapsedRealtime();
                     done=m.arg1;total=m.arg2;
-                    phase=done==total?"写入 PNG":done==0?"正在计算首块，共 "+total+" 块":"原像素分块 "+done+" / "+total;
+                    String note=m.getData().getString("note");
+                    phase=note!=null?note:done==total?"写入 PNG":done==0?"正在计算首块，共 "+total+" 块":"原像素分块 "+done+" / "+total;
                     break;
                 case FourXService.DONE:finishPreview(m.arg1);return true;
                 case FourXService.INPUT:case FourXService.FAIL:
@@ -130,9 +135,11 @@ final class FourXJob {
                 try{
                     BitmapFactory.Options options=new BitmapFactory.Options();
                     options.inSampleSize=1;
-                    int edge=4*Math.max(args.getInt("width"),args.getInt("height"));
+                    int edge=args.getInt("factor",4)*Math.max(args.getInt("width"),args.getInt("height"));
                     while(edge/options.inSampleSize>1200)options.inSampleSize*=2;
-                    b=BitmapFactory.decodeFile(file.getAbsolutePath(),options);
+                    File proxy=LargeScaleRenderer.preview(file);
+                    if(proxy.isFile()){b=BitmapFactory.decodeFile(proxy.getAbsolutePath());proxy.delete();}
+                    else b=BitmapFactory.decodeFile(file.getAbsolutePath(),options);
                 }catch(RuntimeException|OutOfMemoryError ignored){}
                 final Bitmap visual=b;
                 main.post(()->{

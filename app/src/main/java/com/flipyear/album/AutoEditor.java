@@ -50,7 +50,8 @@ final class AutoEditor {
                 if(copy==null)throw new IOException("可用内存不足");
                 return copy;
             }
-            boolean relight=plan.light!=AutoPlan.NORMAL;
+            StyleModel.Transform learned=PersonalStyle.choose(app,pixels,w,h);
+            boolean relight=plan.light!=AutoPlan.NORMAL&&(learned==null||!learned.paired);
             if(relight){
                 int mode=plan.light==AutoPlan.VERY_DARK&&mem>=256?PhotoToneModels.LOW_FINE:
                     plan.light==AutoPlan.BRIGHT?PhotoToneModels.EXPOSURE:PhotoToneModels.LOW_FAST;
@@ -94,13 +95,23 @@ final class AutoEditor {
                     if((j&31)==0)check();
                     for(int i=0;i<w;i++){
                         int k=j*w+i;
-                        row[i]=QuickFinish.pixel(pixels[k],pixels[i==0?k:k-1],pixels[i+1==w?k:k+1],
-                            pixels[j==0?k:k-w],pixels[j+1==h?k:k+w],plan.noisy,plan.soft,lightFailed&&plan.light!=AutoPlan.BRIGHT);
+                        int c=QuickFinish.pixel(pixels[k],pixels[i==0?k:k-1],pixels[i+1==w?k:k+1],
+                            pixels[j==0?k:k-w],pixels[j+1==h?k:k+w],plan.noisy,plan.soft,lightFailed&&plan.light!=AutoPlan.BRIGHT,learned==null?1f:learned.detail);
+                        row[i]=learned==null?c:learned.apply(c);
                     }
                     base.setPixels(row,0,w,0,j,w,1);
                 }
             }catch(Exception|Error e){base.recycle();throw e;}
-            take(base);applied.add(plan.noisy?"快速降噪":"细节优化");
+            take(base);
+            if(learned!=null){
+                applied.add(learned.paired?"个人精修模型":"参考色调学习");
+                // Local neural patches must see the same learned color transform as the base.
+                if(plan.focus.length>0)for(int j=0;j<h;j++){
+                    if((j&31)==0)check();
+                    for(int i=0;i<w;i++)pixels[j*w+i]=learned.apply(pixels[j*w+i]);
+                }
+            }
+            applied.add(plan.noisy?"快速降噪":"细节优化");
             int scale=plan.scale(w,h,mem);
             if(scale==2){
                 Bitmap large=Bitmap.createBitmap(w*2,h*2,Bitmap.Config.ARGB_8888);
@@ -111,7 +122,7 @@ final class AutoEditor {
                 check();
                 try{
                     FabricDetail.runSelected(PhotoToneModels.bundled(app,PhotoToneModels.FABRIC).getAbsolutePath(),
-                        pixels,w,h,2,.85f,plan.tile,Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-1)),
+                        pixels,w,h,2,learned==null?.85f:StyleModel.clamp(.85f*learned.detail,.4f,.95f),plan.tile,Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-1)),
                         (patch,x,y,pw,ph,n,total)->{
                             check();
                             if(scale==1){

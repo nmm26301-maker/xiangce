@@ -66,6 +66,13 @@ public class FourXService extends Service {
                 float[] a=args.getFloatArray("area"+i);
                 areas[i]=new Selection(a[0],a[1],a[2],a[3],a[4]!=0,(int)a[5]);
             }
+            int factor=args.getInt("factor",4);
+            if(factor>4){
+                LargeScaleRenderer.render(this,source,output,args.getInt("width"),args.getInt("height"),factor,
+                    args.getInt("strength"),args.getBoolean("deep"),areas,cpu,(done,total,label)->{
+                        check();send(reply,PROGRESS,done,total,label);
+                    },this::check);
+            }else{
             Upscaler.Options options=new Upscaler.Options(Upscaler.Model.FAST_PHOTO,
                 cpu?Upscaler.Backend.CPU:Upscaler.Backend.VULKAN,4,96,4,64_000_000L,25)
                 .withStrength(args.getInt("strength")).withSelections(areas);
@@ -79,8 +86,9 @@ public class FourXService extends Service {
                     throw new IOException("原图尺寸已变化，请重新打开");
                 reused=r.reusedTiles;
             }
+            }
             check();
-            if(output.length()<=0||output.length()>AlbumArchive.MAX_VIDEO)throw new IOException("输出文件大小异常");
+            if(output.length()<=0||output.length()>(factor>4?LargePng.LIMIT:AlbumArchive.MAX_VIDEO))throw new IOException("输出文件大小异常");
             event=DONE;
         }catch(CancellationException stopped){note="已停止";}
         catch(IOException|SecurityException error){event=INPUT;note=error.getMessage();}
@@ -89,11 +97,12 @@ public class FourXService extends Service {
         final String message=note;
         main.post(()->{
             task=null;
-            if((aborted||result!=DONE)&&partial!=null)partial.delete();
+            if((aborted||result!=DONE)&&partial!=null)discard(partial);
             if(!aborted)try{send(reply,result,rows,0,message);}
-            catch(CancellationException gone){if(partial!=null)partial.delete();}
+            catch(CancellationException gone){if(partial!=null)discard(partial);}
         });
     }
+    private static void discard(File f){f.delete();LargeScaleRenderer.preview(f).delete();new File(f.getPath()+".stage2.png").delete();}
     private void abort(){
         final Thread running=task;
         if(running==null||aborted)return;
@@ -101,7 +110,7 @@ public class FourXService extends Service {
         // Native Vulkan calls may never return. Only the dedicated worker may exit, never the UI.
         main.postDelayed(()->{
             if(task!=running||!aborted||!running.isAlive())return;
-            if(partial!=null)partial.delete();
+            if(partial!=null)discard(partial);
             if(Build.VERSION.SDK_INT>=28){
                 String expected=getPackageName()+(this instanceof Cpu?":four_cpu":":four_gpu");
                 if(expected.equals(android.app.Application.getProcessName()))

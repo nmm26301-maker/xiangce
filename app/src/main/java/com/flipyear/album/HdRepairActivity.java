@@ -16,7 +16,7 @@ import java.util.zip.*;
 /** Offline specialist restoration independent of the preceding LaMa/skin model directory. */
 public final class HdRepairActivity extends Activity {
     static final int REQUEST=454;
-    private static final int IMPORT=721,EXPORT=722,REFERENCE=723;
+    private static final int IMPORT=721,EXPORT=722,REFERENCE=723,LEARN_PAIR=724,LEARN_ONLY=725,LEARN_SAVE=726,LEARN_LOAD=727;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile boolean dead,cancelled;
     private volatile Thread activeThread;
@@ -37,7 +37,7 @@ public final class HdRepairActivity extends Activity {
     private Button importButton,deleteButton,run,stop,saveAlbum,saveFile,compare,reset;
     private boolean showOriginal;
     private LinearLayout manual;
-    private Button advanced,smart;
+    private Button advanced,smart,learn,huge;
     private long started;
     private String stage;
     private long seconds(){return (android.os.SystemClock.elapsedRealtime()-started)/1000;}
@@ -91,6 +91,13 @@ public final class HdRepairActivity extends Activity {
         stop=button(root,"停止处理",()->{
             cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();
             stop.setEnabled(false);stage="正在结束当前区块…";showStage();
+        });
+        learn=button(root,"学习修图风格",this::learningMenu);
+        huge=button(root,"原片超高清 · 8 至 20 倍",()->{
+            Intent next=new Intent(this,AiUpscaleActivity.class);
+            Intent from=getIntent();
+            next.putExtras(from).putExtra(AiUpscaleActivity.AUTO,false).putExtra("hugeDefault",true);
+            startActivityForResult(next,746);
         });
         advanced=button(root,"手动调整与模型管理",()->{
             boolean open=manual.getVisibility()!=View.VISIBLE;
@@ -159,9 +166,65 @@ public final class HdRepairActivity extends Activity {
         keepColor.setEnabled(!busy&&m>=2&&m<=5);keepColor.setVisibility(m>=2&&m<=5?View.VISIBLE:View.GONE);chain.setEnabled(idle&&result!=null);
         strength.setEnabled(idle);importButton.setEnabled(!busy);deleteButton.setEnabled(!busy&&anyModel());
         smart.setEnabled(idle);smart.setVisibility(processing?View.GONE:View.VISIBLE);
-        advanced.setEnabled(!busy);stop.setVisibility(processing?View.VISIBLE:View.GONE);
+        learn.setEnabled(idle);learn.setText("学习修图风格 · "+PersonalStyle.count(this)+" 个有效样本");
+        huge.setEnabled(idle);advanced.setEnabled(!busy);stop.setVisibility(processing?View.VISIBLE:View.GONE);
         run.setEnabled(idle&&ready());stop.setEnabled(processing&&!cancelled);
         compare.setEnabled(idle&&result!=null);reset.setEnabled(idle&&result!=null);saveAlbum.setEnabled(idle&&result!=null&&!book.isEmpty());saveFile.setEnabled(idle&&result!=null);
+    }
+    private void learningMenu(){
+        if(busy||original==null)return;
+        String[] choices={
+            "导入这张原图的 GPT / AI 精修图",
+            "批量导入仅有的精修图（学习整体色调）",
+            "喜欢当前修图效果，加入学习",
+            "备份个人学习参数",
+            "恢复或合并学习备份",
+            "清除个人学习参数"
+        };
+        new AlertDialog.Builder(this).setTitle("个人修图学习").setItems(choices,(dialog,n)->{
+            if(n==0)pick(LEARN_PAIR,"image/*");
+            else if(n==1)try{
+                Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+                startActivityForResult(i,LEARN_ONLY);
+            }catch(Exception e){status.setText("无法打开照片选择器");}
+            else if(n==2){if(result==null)status.setText("请先完成一次修图");else learnFrom(null,true);}
+            else if(n==3)try{
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"FlipYear-style.fys"),LEARN_SAVE);
+            }catch(Exception e){status.setText("无法打开备份位置");}
+            else if(n==4)pick(LEARN_LOAD,"*/*");
+            else new AlertDialog.Builder(this).setMessage("只清除由样本学到的参数，不删除任何照片或预装模型。")
+                .setNegativeButton("取消",null).setPositiveButton("清除",(di,w)->{PersonalStyle.file(this).delete();refresh();status.setText("个人学习参数已清除");}).show();
+        }).setNegativeButton("关闭",null).show();
+    }
+    private void learnFrom(java.util.List<Uri> uris,boolean pair){
+        if(busy||original==null)return;
+        busy=true;processing=true;cancelled=false;started=android.os.SystemClock.elapsedRealtime();stage="正在学习样本…";timer.run();refresh();
+        worker.execute(()->{
+            activeThread=Thread.currentThread();
+            try{
+                java.util.List<StyleModel.Sample> samples=new ArrayList<>();
+                if(uris==null)samples.add(PersonalStyle.sample(original,result));
+                else for(Uri uri:uris){
+                    if(cancelled||dead)throw new InterruptedException();
+                    Bitmap ref=PhotoDecoder.decode(getContentResolver(),uri,512);
+                    try{samples.add(PersonalStyle.sample(pair?original:null,ref));}finally{ref.recycle();}
+                    post("已拟合 "+samples.size()+" / "+uris.size()+" 张");
+                }
+                if(cancelled||dead)throw new InterruptedException();
+                StyleModel.merge(PersonalStyle.file(this),samples);
+                runOnUiThread(()->{if(dead)return;status.removeCallbacks(timer);busy=false;processing=false;status.setText("学习完成，可重新自动修图。已保存 "+PersonalStyle.count(this)+" 个样本参数。");refresh();});
+            }catch(Exception|OutOfMemoryError e){failed(e);}
+            finally{activeThread=null;Thread.interrupted();if(dead){if(result!=null&&!result.isRecycled())result.recycle();if(original!=null&&!original.isRecycled())original.recycle();}}
+        });
+    }
+    private void styleBackup(Uri uri,boolean load){
+        if(busy)return;busy=true;refresh();
+        worker.execute(()->{try{
+            File model=PersonalStyle.file(this);
+            if(load){try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("备份不可读");StyleModel.merge(model,StyleModel.read(in));}}
+            else {try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException("无法写入备份");StyleModel.write(out,StyleModel.load(model));}}
+            runOnUiThread(()->{if(dead)return;busy=false;status.setText(load?"学习参数已合并，下一次自动修图生效":"学习参数已备份");refresh();});
+        }catch(Exception e){failed(e);}});
     }
     private void pick(int request,String type){
         if(busy)return;
@@ -320,7 +383,19 @@ public final class HdRepairActivity extends Activity {
             }catch(Exception|OutOfMemoryError e){failed(e);}finally{if(f!=null)f.delete();}
         });
     }
-    @Override protected void onActivityResult(int req,int code,Intent data){super.onActivityResult(req,code,data);if(code!=RESULT_OK||data==null||data.getData()==null)return;if(req==REFERENCE){reference=data.getData();refresh();}else if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
+    @Override protected void onActivityResult(int req,int code,Intent data){super.onActivityResult(req,code,data);if(code!=RESULT_OK||data==null)return;
+        if(req==746){setResult(RESULT_OK,data);finish();return;}
+        if(req==LEARN_ONLY||req==LEARN_PAIR){
+            java.util.List<Uri> list=new ArrayList<>();
+            if(data.getClipData()!=null&&req==LEARN_ONLY){
+                android.content.ClipData clips=data.getClipData();
+                for(int k=0;k<Math.min(StyleModel.LIMIT,clips.getItemCount());k++){Uri u=clips.getItemAt(k).getUri();if(u!=null)list.add(u);}
+            }else if(data.getData()!=null)list.add(data.getData());
+            if(!list.isEmpty())learnFrom(list,req==LEARN_PAIR);return;
+        }
+        if(data.getData()==null)return;
+        if(req==LEARN_SAVE||req==LEARN_LOAD){styleBackup(data.getData(),req==LEARN_LOAD);return;}
+        if(req==REFERENCE){reference=data.getData();refresh();}else if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
     @Override public void onBackPressed(){if(busy){Toast.makeText(this,"请先等待或停止当前修复。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
     @Override protected void onDestroy(){dead=true;status.removeCallbacks(timer);cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
 }

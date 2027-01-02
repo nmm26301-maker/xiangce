@@ -4,13 +4,16 @@ package com.flipyear.album;
 final class QuickFinish {
     private static int cap(int n){return Math.min(255,Math.max(0,n));}
     static int pixel(int p,int l,int r,int t,int b,boolean noise,boolean soft,boolean dim){
+        return pixel(p,l,r,t,b,noise,soft,dim,1f);
+    }
+    static int pixel(int p,int l,int r,int t,int b,boolean noise,boolean soft,boolean dim,float detailGain){
         int center=AutoPlan.y(p);
         int avg=(AutoPlan.y(l)+AutoPlan.y(r)+AutoPlan.y(t)+AutoPlan.y(b)+2)>>2;
         int dif=center-avg;
         int edge=Math.abs(AutoPlan.y(l)-AutoPlan.y(r))+Math.abs(AutoPlan.y(t)-AutoPlan.y(b));
         float amount=noise&&edge<42?-.43f:soft?.85f:.36f;
         if(center>162&&AutoPlan.spread(p)<36&&!noise)amount+=.47f;
-        float detail=amount*dif/(1f+dif*dif/155f+edge*edge/5000f);
+        float detail=amount*detailGain*dif/(1f+dif*dif/155f+edge*edge/5000f);
         if(dim)detail+=.14f*center*(1-center/255f);
         int delta=Math.round(detail);
         return (p&0xff000000)|(cap((p>>16&255)+delta)<<16)|(cap((p>>8&255)+delta)<<8)|cap((p&255)+delta);
