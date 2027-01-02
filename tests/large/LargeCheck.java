@@ -25,6 +25,11 @@ public final class LargeCheck {
         }
         try{LargePng.resize(base,200,300,(y,row)->{},()->{throw new java.util.concurrent.CancellationException();});throw new AssertionError("stopped");}
         catch(java.util.concurrent.CancellationException ok){}
+        int[] identity={0};
+        LargePng.resize(base,w,h,(y,row)->{for(int x=0;x<w;x++)require(row[x]==pixel(x,y),"identity fast path");identity[0]++;},()->{});
+        require(identity[0]==h,"identity rows");
+        try(RandomAccessFile corrupt=new RandomAccessFile(base,"rw")){corrupt.setLength(corrupt.length()-12);}
+        try{LargePng.resize(base,w,h,(y,row)->{},()->{});throw new AssertionError("truncated PNG accepted");}catch(IOException expected){}
         base.delete();dir.delete();
         require(LargePng.mix(0xffffffff,0xffffffff,128)==0xffffffff,"mix white");
         require(LargePng.mix(0xff000000,0xffffffff,128)==0xff808080,"mix midpoint");

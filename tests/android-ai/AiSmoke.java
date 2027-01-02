@@ -934,8 +934,8 @@ public final class AiSmoke extends Instrumentation {
             for(int i=0;i<400&&!(Boolean)member(page,"loaded");i++){Thread.sleep(40);waitForIdleSync();}
             runOnMainSync(()->((android.widget.Button[])member(page,"styles"))[6].performClick());
             for(int i=0;i<2400&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
-            Upscaler.StreamResult r=(Upscaler.StreamResult)member(page,"streamedResult");
-            require(r!=null&&r.model==Upscaler.Model.RETOUCH_AI&&!r.adjustments.strongStyle&&r.width==w*2&&r.height==h*2,
+            Object r=member(page,"streamedResult");
+            require(r!=null&&member(r,"model")==Upscaler.Model.RETOUCH_AI&&!((com.flipyear.upscale.AutoRetouch)member(r,"adjustments")).strongStyle&&(Integer)member(r,"width")==w*2&&(Integer)member(r,"height")==h*2,
                 "auto start "+((android.widget.TextView)member(page,"status")).getText());
             Bitmap png=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
             int[] actual=pixels(png);long error=0;
@@ -954,7 +954,7 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.24.0-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.25.0-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             long opened=android.os.SystemClock.elapsedRealtime();
@@ -972,7 +972,7 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
             require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
             Bitmap zoomScreen=getUiAutomation().takeScreenshot();
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.24.0-zoom.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.25.0-zoom.png"))){
                 zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{zoomScreen.recycle();}
             runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();
@@ -989,8 +989,10 @@ public final class AiSmoke extends Instrumentation {
                 final int style=(pass+1)%4;
                 runOnMainSync(()->((android.widget.Button[])member(page,"styles"))[style].performClick());
                 for(int i=0;i<2400&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
-                Upscaler.StreamResult switched=(Upscaler.StreamResult)member(page,"streamedResult");
-                require(switched!=null&&switched.adjustments.vividStyle==(pass==2)&&switched.adjustments.smartStyle==(pass==0)&&switched.adjustments.strongStyle==(pass==3),"style toggle");
+                Object switched=member(page,"streamedResult");
+                require(switched!=null,"missing style result");
+                com.flipyear.upscale.AutoRetouch a=(com.flipyear.upscale.AutoRetouch)member(switched,"adjustments");
+                require(a.vividStyle==(pass==2)&&a.smartStyle==(pass==0)&&a.strongStyle==(pass==3),"style toggle");
                 Bitmap switchedPng=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
                 if(pass==3)try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"strong.png"))){
                     switchedPng.compress(Bitmap.CompressFormat.PNG,100,out);
@@ -998,6 +1000,17 @@ public final class AiSmoke extends Instrumentation {
                 require(Arrays.equals(pass==0?smartPixels:pass==1?baseline:pass==2?vividPixels:expected,pixels(switchedPng)),"style applied on top of old image");switchedPng.recycle();
             }
             android.util.Log.i("FlipYearAiSmoke","STRONG_PASS 160 vs 96 tiles, strong to smart to natural to vivid to strong, pixel exact");
+            // Test the isolated worker on 2x, after the retouch path has completed.
+            runOnMainSync(()->{
+                ((android.widget.Spinner)member(page,"model")).setSelection(0);
+                ((android.widget.Spinner)member(page,"scale")).setSelection(1);
+                ((android.widget.Spinner)member(page,"sourceMode")).setSelection(2);
+                ((android.widget.Spinner)member(page,"backend")).setSelection(1);
+            });waitForIdleSync();runOnMainSync(()->((android.widget.Button)member(page,"start")).performClick());
+            for(int i=0;i<3000&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            Object guarded=member(page,"streamedResult");
+            require(guarded!=null&&(Integer)member(guarded,"width")==w*2&&(Integer)member(guarded,"height")==h*2&&member(guarded,"model")==Upscaler.Model.FAST_PHOTO,"guarded 2x failed");
+            android.util.Log.i("FlipYearAiSmoke","GUARDED_2X_PASS");
             require(Arrays.equals(original,java.nio.file.Files.readAllBytes(src.toPath())),"original bytes changed");
             android.util.Log.i("FlipYearAiSmoke","RETOUCH_PASS one click, original bytes, exposure, mask, strength, preview, stream parity and compare");
         }finally{runOnMainSync(page::finish);src.delete();}

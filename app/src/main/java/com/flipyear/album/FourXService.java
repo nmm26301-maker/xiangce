@@ -73,8 +73,11 @@ public class FourXService extends Service {
                         check();send(reply,PROGRESS,done,total,label);
                     },this::check);
             }else{
-            Upscaler.Options options=new Upscaler.Options(Upscaler.Model.FAST_PHOTO,
-                cpu?Upscaler.Backend.CPU:Upscaler.Backend.VULKAN,4,96,4,64_000_000L,25)
+            if(factor!=1&&factor!=2&&factor!=4)throw new IOException("倍率无效");
+            Upscaler.Model model=Upscaler.Model.valueOf(args.getString("model","FAST_PHOTO"));
+            if(model==Upscaler.Model.PORTRAIT)throw new IOException("人像模型需要整图检测");
+            Upscaler.Options options=new Upscaler.Options(model,
+                cpu?Upscaler.Backend.CPU:Upscaler.Backend.VULKAN,factor,cpu||factor==4?96:160,4,64_000_000L,args.getInt("sigma",25))
                 .withStrength(args.getInt("strength")).withSelections(areas);
             try(Upscaler sdk=new Upscaler(this)){
                 Upscaler.StreamResult r=sdk.enhanceToPngResumable(getContentResolver(),source,output,
@@ -82,13 +85,13 @@ public class FourXService extends Service {
                         check();
                         send(reply,PROGRESS,done,total,null);
                     });
-                if(r.width!=args.getInt("width")*4||r.height!=args.getInt("height")*4)
+                if(r.width!=args.getInt("width")*factor||r.height!=args.getInt("height")*factor)
                     throw new IOException("原图尺寸已变化，请重新打开");
                 reused=r.reusedTiles;
             }
             }
             check();
-            if(output.length()<=0||output.length()>(factor>4?LargePng.LIMIT:AlbumArchive.MAX_VIDEO))throw new IOException("输出文件大小异常");
+            if(output.length()<=0||output.length()>LargePng.LIMIT)throw new IOException("输出文件大小异常");
             event=DONE;
         }catch(CancellationException stopped){note="已停止";}
         catch(IOException|SecurityException error){event=INPUT;note=error.getMessage();}

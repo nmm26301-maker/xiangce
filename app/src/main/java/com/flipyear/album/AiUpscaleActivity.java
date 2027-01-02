@@ -193,7 +193,7 @@ public final class AiUpscaleActivity extends Activity {
     private StreamInfo streamedResult;
     private FourXJob guarded;
     private boolean useFourX(){
-        return selectedScale()>4||selectedModel()==Upscaler.Model.FAST_PHOTO&&selectedScale()==4&&!adapted();
+        return selectedScale()>4||(!adapted()&&!autoMode()&&selectedModel()!=Upscaler.Model.PORTRAIT&&(streaming()||selectedScale()==4));
     }
 
     @Override public void onCreate(Bundle state) {
@@ -394,7 +394,7 @@ public final class AiUpscaleActivity extends Activity {
                 (LargeScaleRenderer.fits(width,height,factor)?(deepScale.isChecked()&&selection.length==0?" · 二次 AI 后输出":" · 4 倍 AI 后精确放大"):" · 超过分块安全上限"));
             return;
         }
-        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(useFourX()?(FourXPolicy.fits(width,height)?" · 原像素分块":"（超过 4 倍上限，请选 2 倍或省内存模式）"):ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
+        dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(useFourX()?(guardFits(factor)?" · 独立进程分块":"（超过安全上限，请选较小倍率或省内存模式）"):ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
     }
     private Bitmap decodeFull(int factor) throws IOException{
         BitmapFactory.Options b=bounds();
@@ -462,6 +462,7 @@ public final class AiUpscaleActivity extends Activity {
             if(!destroyed)process();
         });
     }
+    private boolean guardFits(int factor){return factor>4?LargeScaleRenderer.fits(width,height,factor):width>0&&height>0&&(long)width*factor<=32768&&(long)height*factor<=32768&&(long)width*height*factor*factor<=64_000_000L;}
     private void process(){
         if(!loaded||working||saving)return;
         final int factor=selectedScale();final boolean reduced=adapted(),streaming=streaming();
@@ -472,8 +473,8 @@ public final class AiUpscaleActivity extends Activity {
         if(factor>4&&!LargeScaleRenderer.fits(width,height,factor)){
             status.setText("超出安全上限（最长边 32768，6.4 亿像素）。请降低倍率或裁剪后重试。");return;
         }
-        if(useFourX()&&!FourXPolicy.fits(width,height)){
-            status.setText("原图 "+width+" × "+height+"，4 倍超出分块上限。请选 2 倍或省内存模式。");
+        if(useFourX()&&!guardFits(factor)){
+            status.setText("原图 "+width+" × "+height+"，超出分块上限。请选较小倍率或省内存模式。");
             return;
         }
         final int amount=strength.value();resultStrength=amount;
@@ -482,7 +483,7 @@ public final class AiUpscaleActivity extends Activity {
         status.setText("正在读取原图…");updateControls();
         if(useFourX()){
             remember();
-            guarded=new FourXJob(this,worker,source,width,height,amount,area,factor,deepScale.isChecked()&&area.length==0,new FourXJob.Listener(){
+            guarded=new FourXJob(this,worker,source,width,height,amount,area,factor,deepScale.isChecked()&&area.length==0,selected,sigma,new FourXJob.Listener(){
                 @Override public void progress(String text,int done,int total){
                     if(destroyed||cancel||!working)return;
                     status.setText(text);

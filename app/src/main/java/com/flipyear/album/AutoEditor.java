@@ -15,9 +15,15 @@ final class AutoEditor {
     private final List<String> applied=new ArrayList<>(),skipped=new ArrayList<>();
     private Bitmap current,source;
     private int w,h;
+    private final boolean wholePhoto;
+    int neuralScale,neuralStrength;
+    boolean gentle;
     private interface Step {Bitmap run()throws Exception;}
     AutoEditor(Context c,ExtraModels extra,int memory,HdRepairModels.Progress progress,HdRepairModels.Cancel cancel){
-        app=c.getApplicationContext();this.extra=extra;mem=memory;this.progress=progress;this.cancel=cancel;
+        this(c,extra,memory,progress,cancel,false);
+    }
+    AutoEditor(Context c,ExtraModels extra,int memory,HdRepairModels.Progress progress,HdRepairModels.Cancel cancel,boolean wholePhoto){
+        app=c.getApplicationContext();this.extra=extra;mem=memory;this.progress=progress;this.cancel=cancel;this.wholePhoto=wholePhoto;
     }
     private File file(int id){return new File(new File(app.getFilesDir(),"hd-repair-models"),HdRepairModels.NAMES[id]);}
     private File prepare(int id)throws IOException{return extra.prepare(file(id),HdRepairModels.SHA[id],HdRepairModels.LIMITS[id]);}
@@ -106,12 +112,18 @@ final class AutoEditor {
             if(learned!=null){
                 applied.add(learned.paired?"个人精修模型":"参考色调学习");
                 // Local neural patches must see the same learned color transform as the base.
-                if(plan.focus.length>0)for(int j=0;j<h;j++){
+                if(plan.focus.length>0&&(!wholePhoto||FullPhotoPolicy.scale(plan,w,h,mem)==0))for(int j=0;j<h;j++){
                     if((j&31)==0)check();
                     for(int i=0;i<w;i++)pixels[j*w+i]=learned.apply(pixels[j*w+i]);
                 }
             }
             applied.add(plan.noisy?"快速降噪":"细节优化");
+            neuralScale=wholePhoto?FullPhotoPolicy.scale(plan,w,h,mem):0;
+            if(neuralScale>0){
+                gentle=plan.noisy;neuralStrength=FullPhotoPolicy.strength(plan.noisy,plan.soft,learned==null?1:learned.detail);
+                applied.add("自动全图 "+neuralScale+" 倍 AI 计划");
+                Bitmap result=current;current=null;return result;
+            }
             int scale=plan.scale(w,h,mem);
             if(scale==2){
                 Bitmap large=Bitmap.createBitmap(w*2,h*2,Bitmap.Config.ARGB_8888);

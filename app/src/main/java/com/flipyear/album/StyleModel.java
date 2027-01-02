@@ -5,14 +5,15 @@ import java.util.*;
 
 /** Small trainable regression models. Each exemplar is a learned transform, not a stored photograph. */
 final class StyleModel {
-    static final int FEATURES=5, LIMIT=64, MAGIC=0x46595332;
+    static final int FEATURES=5, BINS=9, LIMIT=64, OLD_MAGIC=0x46595332, MAGIC=0x46595333;
     static final class Sample {
         final float[] stats;
-        final float[][] coeff;
+        final float[][] coeff,tone;
         final float detail;
         final boolean paired;
         final long id;
-        Sample(float[] s,float[][] c,float d,boolean p,long id){stats=s;coeff=c;detail=d;paired=p;this.id=id;}
+        Sample(float[] s,float[][] c,float d,boolean p,long id){this(s,c,new float[3][BINS],d,p,id);}
+        Sample(float[] s,float[][] c,float[][] t,float d,boolean p,long id){stats=s;coeff=c;tone=t;detail=d;paired=p;this.id=id;}
     }
     static float clamp(float x,float a,float b){return Math.max(a,Math.min(b,x));}
     static float[] stats(int[] p,int w,int h){
@@ -75,19 +76,39 @@ final class StyleModel {
             }
             for(int i=0;i<FEATURES;i++)out[c][i]=clamp((float)a[i][FEATURES],-1.5f,2.5f);
         }
+        // Learn remaining nonlinear tone differences in overlapping luminance bins.
+        // The regression is kept as the stable base; sparse bins shrink back to zero.
+        double[][] residual=new double[3][BINS];double[] counts=new double[BINS];
+        for(int y=2;y<h-2;y+=step)for(int x=2;x<w-2;x+=step){
+            int k=y*w+x;if((src[k]>>>24)<220||(ref[k]>>>24)<220)continue;
+            int a=smooth(src,k,w),b=smooth(ref,k,w);vector(a,v);
+            float f=AutoPlan.y(a)*(BINS-1)/255f;int left=Math.min(BINS-2,(int)f);float blend=f-left;
+            counts[left]+=1-blend;counts[left+1]+=blend;
+            for(int ch=0;ch<3;ch++){
+                float prediction=0;for(int i=0;i<FEATURES;i++)prediction+=out[ch][i]*v[i];
+                double err=clamp(channel(b,ch)-prediction,-.12f,.12f);
+                residual[ch][left]+=(1-blend)*err;residual[ch][left+1]+=blend*err;
+            }
+        }
+        float[][] tone=new float[3][BINS];double shrink=Math.max(15,n*.008);
+        for(int ch=0;ch<3;ch++)for(int i=0;i<BINS;i++){
+            int l=Math.max(0,i-1),r=Math.min(BINS-1,i+1);
+            tone[ch][i]=clamp((float)((residual[ch][i]+.25*(residual[ch][l]+residual[ch][r]))/(counts[i]+.25*(counts[l]+counts[r])+shrink)),-.09f,.09f);
+        }
         float detail=ea>80?clamp((float)(eb/ea),.55f,1.8f):1f;
-        return new Sample(s,out,detail,true,id);
+        return new Sample(s,out,tone,detail,true,id);
     }
     static final class Transform {
-        final float[][] c=new float[3][FEATURES];
+        final float[][] c=new float[3][FEATURES],tone=new float[3][BINS];
         final float detail,weight; final boolean paired;
-        Transform(float[][] coeff,float d,float w,boolean p){for(int i=0;i<3;i++)System.arraycopy(coeff[i],0,c[i],0,FEATURES);detail=d;weight=w;paired=p;}
+        Transform(float[][] coeff,float d,float w,boolean p){this(coeff,new float[3][BINS],d,w,p);}
+        Transform(float[][] coeff,float[][] curve,float d,float w,boolean p){for(int i=0;i<3;i++){System.arraycopy(coeff[i],0,c[i],0,FEATURES);System.arraycopy(curve[i],0,tone[i],0,BINS);}detail=d;weight=w;paired=p;}
         int apply(int pixel){
             float r=channel(pixel,0),g=channel(pixel,1),b=channel(pixel,2),y=AutoPlan.y(pixel)/255f;
-            int rgb=pixel&0xff000000;
+            int rgb=pixel&0xff000000;float f=y*(BINS-1);int left=Math.min(BINS-2,(int)f);float t=f-left;
             for(int k=0;k<3;k++){
                 float base=k==0?r:k==1?g:b;float[] row=c[k];
-                float next=row[0]+row[1]*r+row[2]*g+row[3]*b+row[4]*y*y;
+                float next=row[0]+row[1]*r+row[2]*g+row[3]*b+row[4]*y*y+tone[k][left]*(1-t)+tone[k][left+1]*t;
                 int ch=Math.round(clamp(base+weight*clamp(next-base,-.18f,.18f),0,1)*255);
                 rgb|=ch<<(16-8*k);
             }
@@ -99,13 +120,13 @@ final class StyleModel {
         List<Sample> pairs=new ArrayList<>();for(Sample x:samples)if(x.paired)pairs.add(x);
         if(!pairs.isEmpty()){
             pairs.sort(Comparator.comparingDouble(x->distance(x.stats,s)));
-            float[][] c=new float[3][FEATURES];double total=0,detail=0;
+            float[][] c=new float[3][FEATURES],tone=new float[3][BINS];double total=0,detail=0;
             for(int i=0;i<Math.min(4,pairs.size());i++){
-                Sample q=pairs.get(i);double dist=distance(q.stats,s),w=1/(.025+dist);total+=w;detail+=w*q.detail;
-                for(int k=0;k<3;k++)for(int j=0;j<FEATURES;j++)c[k][j]+=q.coeff[k][j]*w;
+                Sample q=pairs.get(i);double dist=distance(q.stats,s),w=1/Math.pow(.018+dist,2);total+=w;detail+=w*q.detail;
+                for(int k=0;k<3;k++){for(int j=0;j<FEATURES;j++)c[k][j]+=q.coeff[k][j]*w;for(int j=0;j<BINS;j++)tone[k][j]+=q.tone[k][j]*w;}
             }
-            for(int k=0;k<3;k++)for(int j=0;j<FEATURES;j++)c[k][j]/=total;
-            return new Transform(c,(float)(detail/total),(float)clamp((float)(.80/(1+distance(pairs.get(0).stats,s)*5)),.2f,.8f),true);
+            for(int k=0;k<3;k++){for(int j=0;j<FEATURES;j++)c[k][j]/=total;for(int j=0;j<BINS;j++)tone[k][j]/=total;}
+            return new Transform(c,tone,(float)(detail/total),(float)clamp((float)(.80/(1+distance(pairs.get(0).stats,s)*5)),.2f,.8f),true);
         }
         // Unpaired references convey a restrained global brightness and saturation target only.
         float target=0,chroma=0,contrast=0;for(Sample q:samples){target+=q.stats[0];chroma+=q.stats[2];contrast+=q.stats[1];}
@@ -118,19 +139,21 @@ final class StyleModel {
         double d=0;for(int i=0;i<4;i++){double q=(a[i]-b[i])*(i==3?3:1);d+=q*q;}return d;
     }
     static List<Sample> read(InputStream raw)throws IOException{
-        DataInputStream in=new DataInputStream(new BufferedInputStream(raw));if(in.readInt()!=MAGIC)throw new IOException("学习备份版本不支持");
+        DataInputStream in=new DataInputStream(new BufferedInputStream(raw));int version=in.readInt();if(version!=MAGIC&&version!=OLD_MAGIC)throw new IOException("学习备份版本不支持");
         int n=in.readInt();if(n<0||n>LIMIT)throw new IOException("学习样本数量无效");List<Sample> result=new ArrayList<>();
         for(int i=0;i<n;i++){
             long id=in.readLong();boolean paired=in.readBoolean();float[] s=new float[4];float[][] c=new float[3][FEATURES];
             for(int j=0;j<4;j++){s[j]=in.readFloat();if(!Float.isFinite(s[j])||s[j]<0||s[j]>1)throw new IOException("样本特征无效");}
             for(float[] row:c)for(int j=0;j<FEATURES;j++){row[j]=in.readFloat();if(!Float.isFinite(row[j])||Math.abs(row[j])>3)throw new IOException("样本参数无效");}
-            float d=in.readFloat();if(!Float.isFinite(d)||d<.5f||d>2)throw new IOException("细节参数无效");result.add(new Sample(s,c,d,paired,id));
+            float d=in.readFloat();if(!Float.isFinite(d)||d<.5f||d>2)throw new IOException("细节参数无效");float[][] tone=new float[3][BINS];if(version==MAGIC)for(float[] row:tone)for(int j=0;j<BINS;j++){
+                row[j]=in.readFloat();if(!Float.isFinite(row[j])||Math.abs(row[j])>.10f)throw new IOException("色阶参数无效");}
+            result.add(new Sample(s,c,tone,d,paired,id));
         }
         if(in.read()!=-1)throw new IOException("学习备份存在额外数据");return result;
     }
     static void write(OutputStream raw,List<Sample> samples)throws IOException{
         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(raw));out.writeInt(MAGIC);out.writeInt(samples.size());
-        for(Sample q:samples){out.writeLong(q.id);out.writeBoolean(q.paired);for(float x:q.stats)out.writeFloat(x);for(float[] row:q.coeff)for(float x:row)out.writeFloat(x);out.writeFloat(q.detail);}
+        for(Sample q:samples){out.writeLong(q.id);out.writeBoolean(q.paired);for(float x:q.stats)out.writeFloat(x);for(float[] row:q.coeff)for(float x:row)out.writeFloat(x);out.writeFloat(q.detail);for(float[] row:q.tone)for(float x:row)out.writeFloat(x);}
         out.flush();
     }
     static synchronized List<Sample> load(File file)throws IOException{if(!file.isFile())return new ArrayList<>();try(InputStream in=new FileInputStream(file)){return read(in);}}

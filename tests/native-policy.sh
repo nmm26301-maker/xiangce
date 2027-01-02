@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 test_dir=$(mktemp -d)
 trap 'rm -rf "$test_dir"' EXIT
-java com.sun.tools.javac.Main --release 8 -d "$test_dir" app/src/main/java/com/flipyear/album/{StyleModel,LargePng,AutoPlan,QuickFinish,WidgetPolicy,MediaPolicy,AlbumArchive,MotionPhoto,PhotoBatch,OriginalBytes,PhotoRegionPlan,PreviewCache,EncryptedArchive}.java tests/large/StyleCheck.java tests/large/LargeCheck.java tests/auto/PlanCheck.java tests/{WidgetPolicyTest,MediaPolicyTest,AlbumArchiveTest,MotionPhotoTest,OriginalBytesTest,PhotoRegionPlanTest,PreviewCacheTest,EncryptedArchiveTest}.java
+java com.sun.tools.javac.Main --release 8 -d "$test_dir" app/src/main/java/com/flipyear/album/{StyleModel,LargePng,FullPhotoPolicy,AutoPlan,QuickFinish,WidgetPolicy,MediaPolicy,AlbumArchive,MotionPhoto,PhotoBatch,OriginalBytes,PhotoRegionPlan,PreviewCache,EncryptedArchive}.java tests/large/StyleCheck.java tests/large/LargeCheck.java tests/auto/PlanCheck.java tests/{WidgetPolicyTest,MediaPolicyTest,AlbumArchiveTest,MotionPhotoTest,OriginalBytesTest,PhotoRegionPlanTest,PreviewCacheTest,EncryptedArchiveTest}.java
 java -cp "$test_dir" com.flipyear.album.PlanCheck
 java -cp "$test_dir" com.flipyear.album.WidgetPolicyTest
 java -cp "$test_dir" com.flipyear.album.MediaPolicyTest

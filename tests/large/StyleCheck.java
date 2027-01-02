@@ -22,6 +22,26 @@ public final class StyleCheck{
         StyleModel.Sample unpaired=StyleModel.fit(b,null,w,h,false);
         require(StyleModel.choose(Collections.singletonList(unpaired),StyleModel.stats(a,w,h))!=null,"unpaired");
         try(InputStream in=new ByteArrayInputStream(new byte[]{0,1,2})){try{StyleModel.read(in);throw new AssertionError("bad backup");}catch(IOException good){}}
+        // Legacy FYS2 file must be read without losing earlier paired samples.
+        ByteArrayOutputStream legacy=new ByteArrayOutputStream();DataOutputStream old=new DataOutputStream(legacy);
+        old.writeInt(StyleModel.OLD_MAGIC);old.writeInt(1);old.writeLong(q.id);old.writeBoolean(q.paired);
+        for(float v:q.stats)old.writeFloat(v);for(float[] row:q.coeff)for(float v:row)old.writeFloat(v);old.writeFloat(q.detail);old.flush();
+        StyleModel.Sample previous=StyleModel.read(new ByteArrayInputStream(legacy.toByteArray())).get(0);
+        require(previous.id==q.id&&previous.paired&&previous.tone[0][0]==0,"legacy read");
+        // Train a nonlinear midtone correction, which a single color matrix cannot match exactly.
+        int[] gray=new int[w*h],curve=new int[w*h];
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int v=16+220*x/(w-1);gray[y*w+x]=0xff000000|v*65793;
+            int target=cap(v+(int)(20*Math.sin(v/255.0*3*Math.PI)));curve[y*w+x]=0xff000000|target*65793;
+        }
+        StyleModel.Sample nonlinear=StyleModel.fit(gray,curve,w,h,true);
+        double amount=0;for(float[] rr:nonlinear.tone)for(float v:rr)amount+=Math.abs(v);
+        require(amount>.02,"tone curve learned");
+        StyleModel.Transform with=StyleModel.choose(Collections.singletonList(nonlinear),StyleModel.stats(gray,w,h));
+        StyleModel.Transform without=new StyleModel.Transform(nonlinear.coeff,nonlinear.detail,with.weight,true);
+        double e1=0,e2=0;for(int i=0;i<gray.length;i++){e1+=Math.abs((with.apply(gray[i])&255)-(curve[i]&255));e2+=Math.abs((without.apply(gray[i])&255)-(curve[i]&255));}
+        require(e1<e2,"nonlinear curve improves error "+e1+" < "+e2);
+        System.out.println("PASS nonlinear curve "+e2/gray.length+" -> "+e1/gray.length+"; legacy FYS2 preserved");
         f.delete();folder.delete();
         System.out.println("PASS learned color error "+error(null,a)+" -> "+error(t,a)+", mismatch rejection, unpaired, persistence, dedupe, backup validation");
     }

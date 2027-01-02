@@ -66,7 +66,10 @@ final class LargePng {
                 bpp=color==6?4:color==2?3:0;
                 if(w<1||h<1||w>32768||h>32768||depth!=8||bpp==0||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)
                     throw new IOException("不支持的中间 PNG");
-                in.readInt();previous=new byte[w*bpp];current=new byte[w*bpp];
+                int expected=in.readInt();CRC32 header=new CRC32();
+                header.update(new byte[]{73,72,68,82,(byte)(w>>>24),(byte)(w>>>16),(byte)(w>>>8),(byte)w,(byte)(h>>>24),(byte)(h>>>16),(byte)(h>>>8),(byte)h,(byte)depth,(byte)color,0,0,0});
+                if(expected!=(int)header.getValue())throw new IOException("PNG 尺寸校验失败");
+                previous=new byte[w*bpp];current=new byte[w*bpp];
                 InputStream idat=new InputStream(){
                     public int read()throws IOException{byte[] b=new byte[1];int n=read(b,0,1);return n<0?-1:b[0]&255;}
                     public int read(byte[] b,int off,int len)throws IOException{
@@ -84,7 +87,7 @@ final class LargePng {
             while(remaining==0&&!end){
                 int len=in.readInt(),tag=in.readInt();if(len<0||len>64*1024*1024)throw new IOException("PNG 数据块无效");
                 if(tag==0x49444154){crc.reset();crc.update(new byte[]{73,68,65,84});remaining=len;if(len==0&&in.readInt()!=(int)crc.getValue())throw new IOException("PNG 校验失败");}
-                else if(tag==0x49454e44){if(len!=0)throw new IOException("PNG 结束无效");in.readInt();end=true;}
+                else if(tag==0x49454e44){if(len!=0||in.readInt()!=0xae426082)throw new IOException("PNG 结束无效");end=true;}
                 else{for(int left=len;left>0;){int q=Math.min(left,8192);byte[] skip=new byte[q];in.readFully(skip);left-=q;}in.readInt();}
             }return !end;
         }
@@ -99,7 +102,7 @@ final class LargePng {
             for(int x=0,i=0;x<w;x++,i+=bpp)dst[x]=((bpp==4?current[i+3]&255:255)<<24)|((current[i]&255)<<16)|((current[i+1]&255)<<8)|(current[i+2]&255);
             byte[] old=previous;previous=current;current=old;n++;
         }
-        void finish()throws IOException{if(n!=h||zip.read()!=-1)throw new IOException("PNG 解码长度不正确");}
+        void finish()throws IOException{if(n!=h||zip.read()!=-1||remaining!=0||inflater.getRemaining()!=0||nextData()||in.read()!=-1)throw new IOException("PNG 解码长度不正确或文件未完成");}
         public void close()throws IOException{try{zip.close();}finally{inflater.end();in.close();}}
     }
     interface Rows{void accept(int y,int[] row)throws IOException;}
@@ -109,6 +112,11 @@ final class LargePng {
     }
     static void resize(File input,int ow,int oh,Rows output,Runnable check,java.util.function.IntUnaryOperator color)throws IOException{
         try(Reader r=new Reader(input)){
+            if(r.w==ow&&r.h==oh){
+                int[] row=new int[ow];
+                for(int j=0;j<oh;j++){check.run();r.row(row);if(color!=null)for(int i=0;i<ow;i++)row[i]=color.applyAsInt(row[i]);output.accept(j,row);}
+                r.finish();return;
+            }
             Axis x=new Axis(r.w,ow),y=new Axis(r.h,oh);
             int[] raw=new int[r.w],prev=new int[ow],next=new int[ow],out=new int[ow];int index=-1;
             for(int j=0;j<oh;j++){
@@ -116,7 +124,8 @@ final class LargePng {
                 while(index<y.right[j]){
                     int[] temp=prev;prev=next;next=temp;r.row(raw);index++;
                     if(color!=null)for(int i=0;i<r.w;i++)raw[i]=color.applyAsInt(raw[i]);
-                    for(int i=0;i<ow;i++)next[i]=mix(raw[x.left[i]],raw[x.right[i]],x.frac[i]);
+                    if(r.w==ow)System.arraycopy(raw,0,next,0,ow);
+                    else for(int i=0;i<ow;i++)next[i]=mix(raw[x.left[i]],raw[x.right[i]],x.frac[i]);
                 }
                 int[] left=y.left[j]==index?next:prev;
                 if(left==next||y.frac[j]==256)output.accept(j,next);

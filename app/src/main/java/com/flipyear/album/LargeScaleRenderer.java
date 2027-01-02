@@ -14,8 +14,15 @@ final class LargeScaleRenderer {
     interface Progress{void post(int done,int total,String label);}
     static boolean fits(int w,int h,int f){return w>0&&h>0&&(long)w*f<=32768&&(long)h*f<=32768&&(long)w*h*f*f<=MAX_PIXELS&&FourXPolicy.fits(w,h);}
     static File preview(File output){return new File(output.getPath()+".preview.png");}
-    static int clear(File root){int count=0;File[] a=root.listFiles();if(a!=null)for(File f:a)if(f.isFile()&&(f.getName().matches("[0-9a-f]{64}[.]png")||f.getName().matches("[0-9a-f]{64}[.]part"))&&f.delete())count++;return count;}
-    private static void verifyHeader(File f,int w,int h)throws IOException{try(LargePng.Reader r=new LargePng.Reader(f)){if(r.w!=w||r.h!=h)throw new IOException("中间图尺寸不符");}}
+    static int clear(File root){int count=0;File[] a=root.listFiles();if(a!=null)for(File f:a)if(f.isFile()&&(f.getName().matches("[0-9a-f]{64}(-[24]x)?[.](png|part)"))&&f.delete())count++;return count;}
+    private static void verifyHeader(File f,int w,int h)throws IOException{
+        try(LargePng.Reader r=new LargePng.Reader(f)){if(r.w!=w||r.h!=h)throw new IOException("中间图尺寸不符");}
+        try(RandomAccessFile tail=new RandomAccessFile(f,"r")){
+            if(tail.length()<57)throw new IOException("中间图未完成");
+            tail.seek(tail.length()-12);
+            if(tail.readInt()!=0||tail.readInt()!=0x49454e44||tail.readInt()!=0xae426082)throw new IOException("中间图未完成");
+        }
+    }
     private static String hash(byte[] b)throws Exception{
         byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(b);
         StringBuilder s=new StringBuilder();for(byte a:digest)s.append(String.format(Locale.US,"%02x",a&255));return s.toString();
@@ -47,6 +54,7 @@ final class LargeScaleRenderer {
         for(Selection a:areas)config.append("|").append(a.left).append(',').append(a.top).append(',').append(a.right).append(',').append(a.bottom).append(',').append(a.feather).append(',').append(a.protect);
         String key=hash(config.toString().getBytes("UTF-8"));File base=new File(dir,key+".png"),part=new File(dir,key+".part");
         File second=new File(output.getPath()+".stage2.png");
+        File deepBase=null;
         // Avoid heavyweight second inference for protected/selected regions; the existing mask applies in stage one.
         deep=deep&&areas.length==0&&strength>0;
         int split=deep?230:660;
@@ -67,8 +75,17 @@ final class LargeScaleRenderer {
             check.run();File input=base;
             if(deep){
                 int multiple=factor>=16?4:2;
-                stageTwo(c,base,second,multiple,Math.max(35,Math.round(strength*.65f)),backend,progress,check);
-                input=second;
+                // A completed second neural pass is independent of the final 8/10/12 or 16/20 multiplier.
+                deepBase=new File(dir,key+"-"+multiple+"x.png");
+                if(deepBase.isFile())try{verifyHeader(deepBase,w*4*multiple,h*4*multiple);}catch(IOException broken){deepBase.delete();}
+                if(!deepBase.isFile()){
+                    File[] old=dir.listFiles();if(old!=null)for(File f:old)
+                        if(f.isFile()&&f.getName().matches("[0-9a-f]{64}-[24]x[.]png"))f.delete();
+                    stageTwo(c,base,second,multiple,Math.max(35,Math.round(strength*.65f)),backend,progress,check);
+                    try(FileOutputStream sync=new FileOutputStream(second,true)){sync.getFD().sync();}
+                    if(!second.renameTo(deepBase))throw new IOException("无法保存二次 AI 缓存");
+                }else progress.post(850,1000,"已复用二次 AI 完整缓存");
+                input=deepBase;
             }
             int pw=Math.max(1,(int)Math.round(ow*Math.min(1,1000d/Math.max(ow,oh))));
             int ph=Math.max(1,(int)Math.round(oh*Math.min(1,1000d/Math.max(ow,oh))));
@@ -119,10 +136,10 @@ final class LargeScaleRenderer {
     }
     /** Decode each 4x input scanline once. Reuse overlap rows and bound second-stage allocations to a strip. */
     private static void stageTwo(Context c,File in,File out,int mult,int strength,Upscaler.Backend backend,Progress progress,Runnable check)throws Exception{
-        int tile=96,halo=36;boolean ok=false;
+        int halo=36,tile=backend==Upscaler.Backend.VULKAN?88:128;boolean ok=false;
         try(LargePng.Reader reader=new LargePng.Reader(in);Upscaler sdk=new Upscaler(c)){
             int w=reader.w,h=reader.h,ow=w*mult;
-            int band=Math.max(8,Math.min(64,(int)(10L*1024*1024/(4L*w*mult*mult))));
+            int band=Math.max(8,Math.min(backend==Upscaler.Backend.VULKAN?88:128,(int)(10L*1024*1024/(4L*w*mult*mult))));
             int total=((w+tile-1)/tile)*((h+band-1)/band),done=0;
             ArrayList<int[]> rows=new ArrayList<>();int first=0,last=0;
             try(LargePng.Writer writer=new LargePng.Writer(out,ow,h*mult)){
@@ -137,7 +154,7 @@ final class LargeScaleRenderer {
                         try{
                             for(int j=0;j<bh;j++)patch.setPixels(rows.get(top-first+j),left,w,0,j,bw,1);
                             // A real second network prediction. The strength is bounded to reduce invented structures.
-                            Upscaler.Options opt=new Upscaler.Options(Upscaler.Model.FAST_PHOTO,backend,mult,96,4,64_000_000L).withStrength(strength);
+                            Upscaler.Options opt=new Upscaler.Options(Upscaler.Model.FAST_PHOTO,backend,mult,160,4,64_000_000L).withStrength(strength);
                             final int completed=done;
                             result=sdk.enhance(patch,opt,(n,t,b)->{check.run();progress.post(230+(int)(620L*completed/total),1000,"二次 AI 超分 "+(completed+1)+"/"+total+" · "+n+"/"+t);}).bitmap;
                             result.getPixels(strip,x*mult,ow,(x-left)*mult,(y-top)*mult,cw*mult,ch*mult);

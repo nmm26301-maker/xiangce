@@ -14,11 +14,13 @@ public final class PlanCheck{
         for(int i=0;i<p.length;i++)p[i]=grey(i%320*240/320);
         a=plan(p);check(a.color(true)&&!a.color(false)&&!a.faces(false,400));
         for(int i=0;i<p.length;i++)p[i]=grey(i%320%12<2&&i/320%15<9?0:255);
-        a=plan(p);check(a.document&&!a.color(true)&&a.focus.length==0&&a.scale(320,240,500)==1);
+        a=plan(p);check(a.document&&!a.color(true)&&a.focus.length==0&&a.scale(320,240,500)==1);check(FullPhotoPolicy.scale(a,320,240,500)==0);
         for(int i=0;i<p.length;i++)p[i]=grey(120+rnd.nextInt(55)-27);
         a=plan(p);check(a.noisy&&a.focus.length==0);
         for(int i=0;i<p.length;i++)p[i]=grey(202+(int)(9*Math.sin(i%320*.9)+7*Math.cos(i/320*.76)))+0x90000;
         a=plan(p);check(a.focus.length==3&&!a.gray&&a.scale(320,240,500)==2);
+        check(FullPhotoPolicy.scale(a,1024,1536,256)==2&&FullPhotoPolicy.scale(a,1024,1536,128)==0&&FullPhotoPolicy.scale(a,4096,3072,512)==0);
+        check(FullPhotoPolicy.strength(true,false,1)<FullPhotoPolicy.strength(false,true,1));
         check(a.scale(2048,1536,256)==1&&a.scale(320,240,128)==1);
         for(int i=0;i<p.length;i++)p[i]=grey(108+(int)(38*Math.sin(i%320*.12)))+0x150000;
         a=plan(p);check(a.soft&&a.deblur(true,false,320,240,320)&&!a.deblur(true,true,320,240,320));

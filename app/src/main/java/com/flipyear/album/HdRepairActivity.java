@@ -28,6 +28,9 @@ public final class HdRepairActivity extends Activity {
     private int lastMode=8,textureStrength=85,otherStrength=65;
     private String book,date,name;
     private Bitmap original,result;
+    private FourXJob fullJob;
+    private Bitmap fullBase;
+    private File fullInput;
     private int steps;
     private RetouchView preview;
     private TextView status,modelStatus,dimensions,hint,strengthLabel,qualityLabel;
@@ -90,6 +93,7 @@ public final class HdRepairActivity extends Activity {
         smart=button(root,"一键自动修图",this::processAuto);
         stop=button(root,"停止处理",()->{
             cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();
+            if(fullJob!=null){fullJob.stop();fullJob=null;releaseFull();failed(new InterruptedException());return;}
             stop.setEnabled(false);stage="正在结束当前区块…";showStage();
         });
         learn=button(root,"学习修图风格",this::learningMenu);
@@ -308,7 +312,7 @@ public final class HdRepairActivity extends Activity {
         busy=true;processing=true;cancelled=false;
         if(auto){manual.setVisibility(View.GONE);advanced.setText("手动调整与模型管理");}
         started=android.os.SystemClock.elapsedRealtime();stage=auto?"正在分析照片…":"正在初始化离线模型…";timer.run();refresh();
-        AutoEditor engine=auto?new AutoEditor(this,extras,memory,this::post,()->cancelled||dead):null;
+        AutoEditor engine=auto?new AutoEditor(this,extras,memory,this::post,()->cancelled||dead,true):null;
         worker.execute(()->{
             activeThread=Thread.currentThread();Bitmap base=input,edited=null;
             try{
@@ -336,16 +340,25 @@ public final class HdRepairActivity extends Activity {
                     edited=PhotoToneModels.lighting(this,base,tone,blend,preserve,memory<192?256:320,this::post,()->cancelled||dead);
                 }
                 if(cancelled||dead)throw new InterruptedException("已取消处理");
+                if(auto&&engine.neuralScale>0){
+                    post("准备全图 AI 分块输入…");
+                    File temp=null;
+                    try{
+                        temp=File.createTempFile("auto-full-",".png",getCacheDir());
+                        try(FileOutputStream out=new FileOutputStream(temp)){
+                            if(!edited.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("预处理图编码失败");
+                            out.getFD().sync();
+                        }
+                        if(cancelled||dead)throw new InterruptedException();
+                        final Bitmap prepared=edited;final File staged=temp;edited=null;temp=null;
+                        runOnUiThread(()->beginFull(engine,prepared,staged,step));return;
+                    }catch(IOException ex){post("全图 AI 临时输入不可用，保留预处理");}
+                    finally{if(temp!=null)temp.delete();}
+                }
                 final Bitmap e=edited;edited=null;
-                runOnUiThread(()->{
-                    status.removeCallbacks(timer);
-                    if(dead||cancelled){e.recycle();if(!dead)failed(new InterruptedException());return;}
-                    Bitmap previous=result;result=e;steps=step;showOriginal=false;
-                    preview.setImageBitmap(e);preview.showSplit(original,e);
-                    if(previous!=null&&previous!=e)previous.recycle();
-                    dimensions.setText("当前结果 "+e.getWidth()+" × "+e.getHeight()+" · 已完成 "+steps+" 步 · 原片保留");
-                    busy=false;processing=false;status.setText(auto?"自动完成 · "+engine.summary()+" · "+seconds()+" 秒。双击查看细节。":(m==8?(guideUri==null?"单图精修":"参考辅助精修"):"模型执行")+"完成。双击预览查看局部，或另存 PNG。");refresh();
-                });
+                final String summary=auto?"自动完成 · "+engine.summary()+(engine.neuralScale>0?" · 未运行全图 AI":""):
+                    (m==8?(guideUri==null?"单图精修":"参考辅助精修"):"模型执行")+"完成";
+                runOnUiThread(()->finishEdited(e,step,summary));
             }catch(Exception|OutOfMemoryError|LinkageError e){failed(e);}
             finally{
                 if(edited!=null&&edited!=input)edited.recycle();if(base!=input)base.recycle();
@@ -353,6 +366,62 @@ public final class HdRepairActivity extends Activity {
                 if(dead){if(result!=null&&!result.isRecycled())result.recycle();if(original!=null&&!original.isRecycled())original.recycle();}
             }
         });
+    }
+    private void finishEdited(Bitmap e,int step,String summary){
+        status.removeCallbacks(timer);
+        if(dead||cancelled){e.recycle();if(!dead)failed(new InterruptedException());return;}
+        Bitmap previous=result;result=e;steps=step;showOriginal=false;
+        preview.setImageBitmap(e);preview.showSplit(original,e);
+        if(previous!=null&&previous!=e)previous.recycle();
+        dimensions.setText("当前结果 "+e.getWidth()+" × "+e.getHeight()+" · 已完成 "+steps+" 步 · 原片保留");
+        busy=false;processing=false;status.setText(summary+" · "+seconds()+" 秒。双击查看细节。");refresh();
+    }
+    private void releaseFull(){
+        if(fullInput!=null){fullInput.delete();fullInput=null;}
+        if(fullBase!=null){fullBase.recycle();fullBase=null;}
+    }
+    private Bitmap takeFullBase(){
+        if(fullInput!=null){fullInput.delete();fullInput=null;}
+        Bitmap b=fullBase;fullBase=null;return b;
+    }
+    private void beginFull(AutoEditor engine,Bitmap prepared,File staged,int step){
+        if(dead||cancelled){prepared.recycle();staged.delete();if(!dead)failed(new InterruptedException());return;}
+        fullBase=prepared;fullInput=staged;
+        stage="正在启动全图 AI 独立处理进程";showStage();
+        int w=prepared.getWidth(),h=prepared.getHeight(),scale=engine.neuralScale;
+        fullJob=new FourXJob(this,worker,Uri.fromFile(staged),w,h,engine.neuralStrength,
+            new com.flipyear.upscale.Selection[0],scale,false,
+            engine.gentle?Upscaler.Model.GENTLE_PHOTO:Upscaler.Model.FAST_PHOTO,25,new FourXJob.Listener(){
+            public void progress(String text,int done,int total){
+                if(!dead&&!cancelled){stage="全图 AI · "+text;showStage();}
+            }
+            public void failed(String message){
+                fullJob=null;Bitmap b=takeFullBase();
+                if(b!=null)finishEdited(b,step,"全图 AI 未完成，已保留可用预处理 · "+message);
+            }
+            public void ready(File file,Bitmap visual,boolean cpu,int reused){
+                fullJob=null;visual.recycle();
+                if(dead||cancelled){file.delete();releaseFull();if(!dead)HdRepairActivity.this.failed(new InterruptedException());return;}
+                post("全图 AI 完成，读取高清结果…");
+                worker.execute(()->{
+                    activeThread=Thread.currentThread();Bitmap finalImage=null;
+                    try{
+                        finalImage=BitmapFactory.decodeFile(file.getAbsolutePath());
+                        if(finalImage==null||finalImage.getWidth()!=w*scale||finalImage.getHeight()!=h*scale)
+                            throw new IOException("全图 AI 结果尺寸校验失败");
+                        Bitmap ready=finalImage;finalImage=null;
+                        runOnUiThread(()->{releaseFull();finishEdited(ready,step,"自动完成 · "+engine.summary()+" · 全图 "+scale+" 倍神经重建 · "+(cpu?"CPU":"GPU")+(reused>0?" · 续算 "+reused+" 块":""));});
+                    }catch(Exception|OutOfMemoryError e){
+                        if(finalImage!=null)finalImage.recycle();
+                        runOnUiThread(()->{Bitmap b=takeFullBase();if(b!=null)finishEdited(b,step,"全图结果未能读取，保留预处理");});
+                    }finally{
+                        activeThread=null;Thread.interrupted();file.delete();
+                        if(dead){if(original!=null&&!original.isRecycled())original.recycle();if(result!=null&&!result.isRecycled())result.recycle();}
+                    }
+                });
+            }
+        });
+        fullJob.start(false);
     }
     private void resetResult(){
         if(busy||result==null)return;
@@ -397,5 +466,5 @@ public final class HdRepairActivity extends Activity {
         if(req==LEARN_SAVE||req==LEARN_LOAD){styleBackup(data.getData(),req==LEARN_LOAD);return;}
         if(req==REFERENCE){reference=data.getData();refresh();}else if(req==IMPORT)importModels(data.getData());else if(req==EXPORT)export(data.getData());}
     @Override public void onBackPressed(){if(busy){Toast.makeText(this,"请先等待或停止当前修复。",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
-    @Override protected void onDestroy(){dead=true;status.removeCallbacks(timer);cancelled=true;Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
+    @Override protected void onDestroy(){dead=true;status.removeCallbacks(timer);cancelled=true;if(fullJob!=null){fullJob.stop();fullJob=null;releaseFull();busy=false;}else if(fullBase!=null){releaseFull();}Thread t=activeThread;if(t!=null)t.interrupt();worker.shutdown();if(!busy){if(result!=null)result.recycle();if(original!=null)original.recycle();}super.onDestroy();}
 }

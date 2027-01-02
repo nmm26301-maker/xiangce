@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.*;
 import com.flipyear.upscale.Selection;
+import com.flipyear.upscale.Upscaler;
 import java.io.*;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -30,7 +31,11 @@ final class FourXJob {
         this(owner,reader,source,w,h,strength,selections,4,false,listener);
     }
     FourXJob(Activity owner,Executor reader,Uri source,int w,int h,int strength,Selection[] selections,int factor,boolean deep,Listener listener){
+        this(owner,reader,source,w,h,strength,selections,factor,deep,Upscaler.Model.FAST_PHOTO,25,listener);
+    }
+    FourXJob(Activity owner,Executor reader,Uri source,int w,int h,int strength,Selection[] selections,int factor,boolean deep,Upscaler.Model model,int sigma,Listener listener){
         this.owner=owner;this.reader=reader;this.listener=listener;
+        args.putString("model",model.name());args.putInt("sigma",sigma);
         args.putInt("factor",factor);args.putBoolean("deep",deep);
         args.putString("uri",source.toString());args.putInt("strength",strength);
         args.putInt("width",w);args.putInt("height",h);args.putInt("count",selections.length);
