@@ -18,6 +18,7 @@ final class AutoEditor {
     private final boolean wholePhoto;
     int neuralScale,neuralStrength;
     boolean gentle;
+    StyleModel.Transform learnedStyle;
     private interface Step {Bitmap run()throws Exception;}
     AutoEditor(Context c,ExtraModels extra,int memory,HdRepairModels.Progress progress,HdRepairModels.Cancel cancel){
         this(c,extra,memory,progress,cancel,false);
@@ -56,7 +57,7 @@ final class AutoEditor {
                 if(copy==null)throw new IOException("可用内存不足");
                 return copy;
             }
-            StyleModel.Transform learned=PersonalStyle.choose(app,pixels,w,h);
+            StyleModel.Transform learned=learnedStyle=PersonalStyle.choose(app,pixels,w,h);
             boolean relight=plan.light!=AutoPlan.NORMAL&&(learned==null||!learned.paired);
             if(relight){
                 int mode=plan.light==AutoPlan.VERY_DARK&&mem>=256?PhotoToneModels.LOW_FINE:
@@ -102,7 +103,7 @@ final class AutoEditor {
                     for(int i=0;i<w;i++){
                         int k=j*w+i;
                         int c=QuickFinish.pixel(pixels[k],pixels[i==0?k:k-1],pixels[i+1==w?k:k+1],
-                            pixels[j==0?k:k-w],pixels[j+1==h?k:k+w],plan.noisy,plan.soft,lightFailed&&plan.light!=AutoPlan.BRIGHT,learned==null?1f:learned.detail);
+                            pixels[j==0?k:k-w],pixels[j+1==h?k:k+w],plan.noisy,plan.soft,lightFailed&&plan.light!=AutoPlan.BRIGHT,learned==null?1f:learned.detailFor(pixels[k]));
                         row[i]=learned==null?c:learned.apply(c);
                     }
                     base.setPixels(row,0,w,0,j,w,1);

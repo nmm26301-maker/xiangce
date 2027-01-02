@@ -25,7 +25,7 @@ final class FourXJob {
     private final Bundle args=new Bundle();
     private final Handler main=new Handler(Looper.getMainLooper());
     private Attempt active;
-    private boolean stopped;
+    private boolean stopped,skipPreview;
     private long start;
     FourXJob(Activity owner,Executor reader,Uri source,int w,int h,int strength,Selection[] selections,Listener listener){
         this(owner,reader,source,w,h,strength,selections,4,false,listener);
@@ -44,6 +44,8 @@ final class FourXJob {
             args.putFloatArray("area"+i,new float[]{a.left,a.top,a.right,a.bottom,a.protect?1:0,a.feather});
         }
     }
+    FourXJob withoutPreview(){skipPreview=true;return this;}
+    FourXJob smartDeep(boolean smart){args.putBoolean("smartDeep",smart);return this;}
     void start(boolean cpu){start=SystemClock.elapsedRealtime();begin(cpu,false);}
     private void begin(boolean cpu,boolean retry){
         Attempt task=new Attempt(cpu,retry);active=task;
@@ -134,7 +136,9 @@ final class FourXJob {
         }
         void finishPreview(int reused){
             finishing=true;changed=SystemClock.elapsedRealtime();phase="生成高清预览";
-            detach(false);tick();
+            detach(false);
+            if(skipPreview){active=null;listener.ready(file,null,cpu,reused);return;}
+            tick();
             reader.execute(()->{
                 Bitmap b=null;
                 try{

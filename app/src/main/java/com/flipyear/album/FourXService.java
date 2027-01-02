@@ -69,7 +69,7 @@ public class FourXService extends Service {
             int factor=args.getInt("factor",4);
             if(factor>4){
                 LargeScaleRenderer.render(this,source,output,args.getInt("width"),args.getInt("height"),factor,
-                    args.getInt("strength"),args.getBoolean("deep"),areas,cpu,(done,total,label)->{
+                    args.getInt("strength"),args.getBoolean("deep"),args.getBoolean("smartDeep"),areas,cpu,(done,total,label)->{
                         check();send(reply,PROGRESS,done,total,label);
                     },this::check);
             }else{

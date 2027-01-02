@@ -345,10 +345,12 @@ public final class HdRepairActivity extends Activity {
                     File temp=null;
                     try{
                         temp=File.createTempFile("auto-full-",".png",getCacheDir());
-                        try(FileOutputStream out=new FileOutputStream(temp)){
-                            if(!edited.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("预处理图编码失败");
-                            out.getFD().sync();
+                        int ew=edited.getWidth(),eh=edited.getHeight();int[] pixels=new int[ew];
+                        try(LargePng.Writer out=new LargePng.Writer(temp,ew,eh)){
+                            for(int y=0;y<eh;y++){if(cancelled||dead)throw new InterruptedException();edited.getPixels(pixels,0,ew,0,y,ew,1);out.row(pixels,0);}
+                            out.finish();
                         }
+                        try(FileOutputStream sync=new FileOutputStream(temp,true)){sync.getFD().sync();}
                         if(cancelled||dead)throw new InterruptedException();
                         final Bitmap prepared=edited;final File staged=temp;edited=null;temp=null;
                         runOnUiThread(()->beginFull(engine,prepared,staged,step));return;
@@ -400,27 +402,43 @@ public final class HdRepairActivity extends Activity {
                 if(b!=null)finishEdited(b,step,"全图 AI 未完成，已保留可用预处理 · "+message);
             }
             public void ready(File file,Bitmap visual,boolean cpu,int reused){
-                fullJob=null;visual.recycle();
+                fullJob=null;if(visual!=null)visual.recycle();
                 if(dead||cancelled){file.delete();releaseFull();if(!dead)HdRepairActivity.this.failed(new InterruptedException());return;}
-                post("全图 AI 完成，读取高清结果…");
+                // Move ownership out of the Activity before the worker reads the bitmap.
+                // onDestroy can now cancel without recycling another thread's input.
+                final Bitmap input=takeFullBase();
+                post("全图 AI 完成，正在检查清晰度和纹理可信度…");
                 worker.execute(()->{
-                    activeThread=Thread.currentThread();Bitmap finalImage=null;
+                    activeThread=Thread.currentThread();Bitmap finalImage=null;Bitmap fallback=input;
                     try{
-                        finalImage=BitmapFactory.decodeFile(file.getAbsolutePath());
+                        if(fallback==null)throw new IOException("预处理图已关闭");
+                        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
+                        finalImage=BitmapFactory.decodeFile(file.getAbsolutePath(),opts);
                         if(finalImage==null||finalImage.getWidth()!=w*scale||finalImage.getHeight()!=h*scale)
                             throw new IOException("全图 AI 结果尺寸校验失败");
+                        int[] originalPixels=new int[w*h];fallback.getPixels(originalPixels,0,w,0,0,w,h);
+                        final Bitmap output=finalImage;
+                        PhotoQuality.Report report=PhotoQuality.run(originalPixels,w,h,scale,
+                            (y,row)->output.getPixels(row,0,w*scale,0,y,w*scale,1),
+                            (y,row)->output.setPixels(row,0,w*scale,0,y,w*scale,1),
+                            engine.gentle,engine.learnedStyle,this::qualityProgress,()->{
+                                if(dead||cancelled||Thread.currentThread().isInterrupted())throw new InterruptedException("已停止");
+                            });
                         Bitmap ready=finalImage;finalImage=null;
-                        runOnUiThread(()->{releaseFull();finishEdited(ready,step,"自动完成 · "+engine.summary()+" · 全图 "+scale+" 倍神经重建 · "+(cpu?"CPU":"GPU")+(reused>0?" · 续算 "+reused+" 块":""));});
+                        runOnUiThread(()->finishEdited(ready,step,"自动完成 · "+engine.summary()+" · 全图 "+scale+" 倍神经重建 · "+(cpu?"CPU":"GPU")+(reused>0?" · 续算 "+reused+" 块":"")+" · "+report.label()));
                     }catch(Exception|OutOfMemoryError e){
-                        if(finalImage!=null)finalImage.recycle();
-                        runOnUiThread(()->{Bitmap b=takeFullBase();if(b!=null)finishEdited(b,step,"全图结果未能读取，保留预处理");});
+                        if(finalImage!=null)finalImage.recycle();finalImage=null;
+                        if(fallback!=null){Bitmap b=fallback;fallback=null;runOnUiThread(()->finishEdited(b,step,"全图质量检查未完成，保留安全预处理"));}
+                        else HdRepairActivity.this.failed(e);
                     }finally{
+                        if(fallback!=null)fallback.recycle();
                         activeThread=null;Thread.interrupted();file.delete();
                         if(dead){if(original!=null&&!original.isRecycled())original.recycle();if(result!=null&&!result.isRecycled())result.recycle();}
                     }
                 });
             }
-        });
+            private void qualityProgress(String text){post(text);}
+        }).withoutPreview();
         fullJob.start(false);
     }
     private void resetResult(){

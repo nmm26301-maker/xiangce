@@ -42,6 +42,24 @@ public final class StyleCheck{
         double e1=0,e2=0;for(int i=0;i<gray.length;i++){e1+=Math.abs((with.apply(gray[i])&255)-(curve[i]&255));e2+=Math.abs((without.apply(gray[i])&255)-(curve[i]&255));}
         require(e1<e2,"nonlinear curve improves error "+e1+" < "+e2);
         System.out.println("PASS nonlinear curve "+e2/gray.length+" -> "+e1/gray.length+"; legacy FYS2 preserved");
+        // Learn separate texture responses in pale and dark areas while retaining old curve files.
+        int tw=200,th=120;int[] tex=new int[tw*th],ref=new int[tex.length];
+        for(int y=0;y<th;y++)for(int x=0;x<tw;x++){
+            boolean pale=x<100;int level=pale?207:65;double wave=Math.sin(x*1.25)+.55*Math.cos(y*1.33);
+            int a0=cap(level+(int)(9*wave)),b0=cap(level+(int)((pale?14:5)*wave));
+            tex[y*tw+x]=0xff000000|a0*65793;ref[y*tw+x]=0xff000000|b0*65793;
+        }
+        StyleModel.Sample material=StyleModel.fit(tex,ref,tw,th,true);
+        require(material.groups[1]>material.groups[2]+.24f,"separate material gains "+Arrays.toString(material.groups));
+        ByteArrayOutputStream curveOld=new ByteArrayOutputStream();DataOutputStream v3=new DataOutputStream(curveOld);
+        v3.writeInt(StyleModel.CURVE_MAGIC);v3.writeInt(1);v3.writeLong(material.id);v3.writeBoolean(true);
+        for(float v:material.stats)v3.writeFloat(v);for(float[] row:material.coeff)for(float v:row)v3.writeFloat(v);v3.writeFloat(material.detail);
+        for(float[] row:material.tone)for(float v:row)v3.writeFloat(v);v3.flush();
+        StyleModel.Sample restoredV3=StyleModel.read(new ByteArrayInputStream(curveOld.toByteArray())).get(0);
+        require(restoredV3.groups[1]==material.detail&&restoredV3.tone[0][2]==material.tone[0][2],"v3 compatibility");
+        StyleModel.merge(f,Collections.singletonList(material));StyleModel.Sample saved=StyleModel.load(f).get(1);
+        require(Arrays.equals(saved.groups,material.groups),"material learning persisted");
+        System.out.println("PASS pale/dark texture gains "+Arrays.toString(material.groups)+"; FYS3 curve data preserved");
         f.delete();folder.delete();
         System.out.println("PASS learned color error "+error(null,a)+" -> "+error(t,a)+", mismatch rejection, unpaired, persistence, dedupe, backup validation");
     }

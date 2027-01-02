@@ -5,16 +5,19 @@ import java.util.*;
 
 /** Small trainable regression models. Each exemplar is a learned transform, not a stored photograph. */
 final class StyleModel {
-    static final int FEATURES=5, BINS=9, LIMIT=64, OLD_MAGIC=0x46595332, MAGIC=0x46595333;
+    static final int FEATURES=5, BINS=9, LIMIT=64, OLD_MAGIC=0x46595332, CURVE_MAGIC=0x46595333, MAGIC=0x46595334;
     static final class Sample {
         final float[] stats;
         final float[][] coeff,tone;
         final float detail;
+        final float[] groups;
         final boolean paired;
         final long id;
         Sample(float[] s,float[][] c,float d,boolean p,long id){this(s,c,new float[3][BINS],d,p,id);}
-        Sample(float[] s,float[][] c,float[][] t,float d,boolean p,long id){stats=s;coeff=c;tone=t;detail=d;paired=p;this.id=id;}
+        Sample(float[] s,float[][] c,float[][] t,float d,boolean p,long id){this(s,c,t,d,uniform(d),p,id);}
+        Sample(float[] s,float[][] c,float[][] t,float d,float[] g,boolean p,long id){stats=s;coeff=c;tone=t;detail=d;groups=g;paired=p;this.id=id;}
     }
+    private static float[] uniform(float d){float[] a=new float[TexturePolicy.GROUPS];Arrays.fill(a,d);return a;}
     static float clamp(float x,float a,float b){return Math.max(a,Math.min(b,x));}
     static float[] stats(int[] p,int w,int h){
         double sum=0,sq=0,chroma=0,edge=0;int n=0,kstep=Math.max(1,Math.max(w,h)/200);
@@ -41,7 +44,7 @@ final class StyleModel {
         // Compare coarse luminance structure before estimating changes. Strongly mismatched scenes must not train.
         float[] t=stats(ref,w,h);double corr=0,xx=0,yy=0,local=0,localX=0,localY=0;
         double[][] matrix=new double[FEATURES][FEATURES],rhs=new double[3][FEATURES];
-        float[] v=new float[FEATURES];double ea=0,eb=0;int n=0;
+        float[] v=new float[FEATURES];double ea=0,eb=0;int n=0;double[] localA=new double[TexturePolicy.GROUPS],localB=new double[TexturePolicy.GROUPS];
         int step=Math.max(1,Math.max(w,h)/200);
         for(int y=2;y<h-2;y+=step)for(int x=2;x<w-2;x+=step){
             int k=y*w+x;if((src[k]>>>24)<220||(ref[k]>>>24)<220)continue;
@@ -58,6 +61,14 @@ final class StyleModel {
             float da=AutoPlan.y(src[k])-AutoPlan.y(a),db=AutoPlan.y(ref[k])-AutoPlan.y(b);
             if(Math.abs(da)>2&&Math.abs(da)<35&&Math.signum(da)==Math.signum(db)){
                 ea+=Math.abs(da);eb+=Math.min(45,Math.abs(db));
+
+            }
+            // Integer source pixels can hide a fractional curvature after smoothing.
+            // Measure the signed four-neighbour ridge directly for the local material gains.
+            float ca=AutoPlan.y(src[k])-.25f*(AutoPlan.y(src[k-1])+AutoPlan.y(src[k+1])+AutoPlan.y(src[k-w])+AutoPlan.y(src[k+w]));
+            float cb=AutoPlan.y(ref[k])-.25f*(AutoPlan.y(ref[k-1])+AutoPlan.y(ref[k+1])+AutoPlan.y(ref[k-w])+AutoPlan.y(ref[k+w]));
+            if(Math.abs(ca)>1.1f&&Math.abs(ca)<32&&(Math.signum(ca)==Math.signum(cb)||Math.abs(cb)<1)){
+                int type=TexturePolicy.group(src[k]);localA[type]+=Math.abs(ca);localB[type]+=Math.min(45,Math.abs(cb));
             }
             n++;
         }
@@ -96,13 +107,19 @@ final class StyleModel {
             tone[ch][i]=clamp((float)((residual[ch][i]+.25*(residual[ch][l]+residual[ch][r]))/(counts[i]+.25*(counts[l]+counts[r])+shrink)),-.09f,.09f);
         }
         float detail=ea>80?clamp((float)(eb/ea),.55f,1.8f):1f;
-        return new Sample(s,out,tone,detail,true,id);
+        float[] gains=uniform(detail);
+        // Sparse texture classes return toward the globally learned gain instead of overfitting.
+        for(int i=0;i<gains.length;i++)gains[i]=clamp((float)((localB[i]+180*detail)/(localA[i]+180)),.55f,1.8f);
+        return new Sample(s,out,tone,detail,gains,true,id);
     }
     static final class Transform {
         final float[][] c=new float[3][FEATURES],tone=new float[3][BINS];
         final float detail,weight; final boolean paired;
+        final float[] groups;
         Transform(float[][] coeff,float d,float w,boolean p){this(coeff,new float[3][BINS],d,w,p);}
-        Transform(float[][] coeff,float[][] curve,float d,float w,boolean p){for(int i=0;i<3;i++){System.arraycopy(coeff[i],0,c[i],0,FEATURES);System.arraycopy(curve[i],0,tone[i],0,BINS);}detail=d;weight=w;paired=p;}
+        Transform(float[][] coeff,float[][] curve,float d,float w,boolean p){this(coeff,curve,d,uniform(d),w,p);}
+        Transform(float[][] coeff,float[][] curve,float d,float[] g,float w,boolean p){for(int i=0;i<3;i++){System.arraycopy(coeff[i],0,c[i],0,FEATURES);System.arraycopy(curve[i],0,tone[i],0,BINS);}detail=d;groups=g.clone();weight=w;paired=p;}
+        float detailFor(int pixel){return clamp(1+weight*(TexturePolicy.gain(groups,detail,pixel)-1),.55f,1.8f);}
         int apply(int pixel){
             float r=channel(pixel,0),g=channel(pixel,1),b=channel(pixel,2),y=AutoPlan.y(pixel)/255f;
             int rgb=pixel&0xff000000;float f=y*(BINS-1);int left=Math.min(BINS-2,(int)f);float t=f-left;
@@ -120,13 +137,14 @@ final class StyleModel {
         List<Sample> pairs=new ArrayList<>();for(Sample x:samples)if(x.paired)pairs.add(x);
         if(!pairs.isEmpty()){
             pairs.sort(Comparator.comparingDouble(x->distance(x.stats,s)));
-            float[][] c=new float[3][FEATURES],tone=new float[3][BINS];double total=0,detail=0;
+            float[][] c=new float[3][FEATURES],tone=new float[3][BINS];float[] groups=new float[TexturePolicy.GROUPS];double total=0,detail=0;
             for(int i=0;i<Math.min(4,pairs.size());i++){
-                Sample q=pairs.get(i);double dist=distance(q.stats,s),w=1/Math.pow(.018+dist,2);total+=w;detail+=w*q.detail;
+                Sample q=pairs.get(i);double dist=distance(q.stats,s),w=1/Math.pow(.018+dist,2);total+=w;detail+=w*q.detail;for(int j=0;j<groups.length;j++)groups[j]+=q.groups[j]*w;
                 for(int k=0;k<3;k++){for(int j=0;j<FEATURES;j++)c[k][j]+=q.coeff[k][j]*w;for(int j=0;j<BINS;j++)tone[k][j]+=q.tone[k][j]*w;}
             }
             for(int k=0;k<3;k++){for(int j=0;j<FEATURES;j++)c[k][j]/=total;for(int j=0;j<BINS;j++)tone[k][j]/=total;}
-            return new Transform(c,tone,(float)(detail/total),(float)clamp((float)(.80/(1+distance(pairs.get(0).stats,s)*5)),.2f,.8f),true);
+            for(int j=0;j<groups.length;j++)groups[j]/=total;
+            return new Transform(c,tone,(float)(detail/total),groups,(float)clamp((float)(.80/(1+distance(pairs.get(0).stats,s)*5)),.2f,.8f),true);
         }
         // Unpaired references convey a restrained global brightness and saturation target only.
         float target=0,chroma=0,contrast=0;for(Sample q:samples){target+=q.stats[0];chroma+=q.stats[2];contrast+=q.stats[1];}
@@ -139,21 +157,23 @@ final class StyleModel {
         double d=0;for(int i=0;i<4;i++){double q=(a[i]-b[i])*(i==3?3:1);d+=q*q;}return d;
     }
     static List<Sample> read(InputStream raw)throws IOException{
-        DataInputStream in=new DataInputStream(new BufferedInputStream(raw));int version=in.readInt();if(version!=MAGIC&&version!=OLD_MAGIC)throw new IOException("学习备份版本不支持");
+        DataInputStream in=new DataInputStream(new BufferedInputStream(raw));int version=in.readInt();if(version!=MAGIC&&version!=CURVE_MAGIC&&version!=OLD_MAGIC)throw new IOException("学习备份版本不支持");
         int n=in.readInt();if(n<0||n>LIMIT)throw new IOException("学习样本数量无效");List<Sample> result=new ArrayList<>();
         for(int i=0;i<n;i++){
             long id=in.readLong();boolean paired=in.readBoolean();float[] s=new float[4];float[][] c=new float[3][FEATURES];
             for(int j=0;j<4;j++){s[j]=in.readFloat();if(!Float.isFinite(s[j])||s[j]<0||s[j]>1)throw new IOException("样本特征无效");}
             for(float[] row:c)for(int j=0;j<FEATURES;j++){row[j]=in.readFloat();if(!Float.isFinite(row[j])||Math.abs(row[j])>3)throw new IOException("样本参数无效");}
-            float d=in.readFloat();if(!Float.isFinite(d)||d<.5f||d>2)throw new IOException("细节参数无效");float[][] tone=new float[3][BINS];if(version==MAGIC)for(float[] row:tone)for(int j=0;j<BINS;j++){
+            float d=in.readFloat();if(!Float.isFinite(d)||d<.5f||d>2)throw new IOException("细节参数无效");float[][] tone=new float[3][BINS];if(version!=OLD_MAGIC)for(float[] row:tone)for(int j=0;j<BINS;j++){
                 row[j]=in.readFloat();if(!Float.isFinite(row[j])||Math.abs(row[j])>.10f)throw new IOException("色阶参数无效");}
-            result.add(new Sample(s,c,tone,d,paired,id));
+            float[] groups=uniform(d);if(version==MAGIC)for(int j=0;j<groups.length;j++){
+                groups[j]=in.readFloat();if(!Float.isFinite(groups[j])||groups[j]<.5f||groups[j]>2f)throw new IOException("纹理学习参数无效");}
+            result.add(new Sample(s,c,tone,d,groups,paired,id));
         }
         if(in.read()!=-1)throw new IOException("学习备份存在额外数据");return result;
     }
     static void write(OutputStream raw,List<Sample> samples)throws IOException{
         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(raw));out.writeInt(MAGIC);out.writeInt(samples.size());
-        for(Sample q:samples){out.writeLong(q.id);out.writeBoolean(q.paired);for(float x:q.stats)out.writeFloat(x);for(float[] row:q.coeff)for(float x:row)out.writeFloat(x);out.writeFloat(q.detail);for(float[] row:q.tone)for(float x:row)out.writeFloat(x);}
+        for(Sample q:samples){out.writeLong(q.id);out.writeBoolean(q.paired);for(float x:q.stats)out.writeFloat(x);for(float[] row:q.coeff)for(float x:row)out.writeFloat(x);out.writeFloat(q.detail);for(float[] row:q.tone)for(float x:row)out.writeFloat(x);for(float g:q.groups)out.writeFloat(g);}
         out.flush();
     }
     static synchronized List<Sample> load(File file)throws IOException{if(!file.isFile())return new ArrayList<>();try(InputStream in=new FileInputStream(file)){return read(in);}}

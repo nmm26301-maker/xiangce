@@ -113,7 +113,8 @@ public final class AiUpscaleActivity extends Activity {
     private int width,height;
     private TextView status, dimensions, previewLabel;
     private Spinner model, scale, sourceMode, backend, noise;
-    private CheckBox deepScale;
+    private Spinner deepScale;
+    private LinearLayout deepField;
     private LinearLayout noiseField;
     private StrengthControl strength;
     private int resultStrength=100;
@@ -156,12 +157,12 @@ public final class AiUpscaleActivity extends Activity {
         }
         edit.putString("source",sourceId).putInt("model",model.getSelectedItemPosition())
             .putInt("scale",scale.getSelectedItemPosition()).putInt("backend",backend.getSelectedItemPosition())
-            .putBoolean("deep",deepScale!=null&&deepScale.isChecked()).putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
+            .putInt("deepMode",deepScale==null?1:deepScale.getSelectedItemPosition()).putInt("noise",noise.getSelectedItemPosition()).putInt("strength",strength.value()).apply();
     }
     private void loadSettings(){
         if(!loaded||working||saving||!sourceId.equals(last.getString("source","")))return;
         model.setSelection(last.getInt("model",0));scale.setSelection(last.getInt("scale",0));
-        backend.setSelection(last.getInt("backend",0));deepScale.setChecked(last.getBoolean("deep",false));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
+        backend.setSelection(last.getInt("backend",0));deepScale.setSelection(Math.max(0,Math.min(2,last.getInt("deepMode",last.contains("deep")?(last.getBoolean("deep",false)?2:0):1))));noise.setSelection(last.getInt("noise",1));strength.value(last.getInt("strength",100));sourceMode.setSelection(2);
         try{
             int n=last.getInt("areas",last.contains("l")?1:0);
             if(n<0||n>Selection.LIMIT)throw new IllegalArgumentException();
@@ -304,8 +305,10 @@ public final class AiUpscaleActivity extends Activity {
         strength.allow(false);root.addView(strength);
         root.addView(text("精修使用 AI 恢复全图细节，可能生成纹理。自然档处理更快。支持原尺寸至 20 倍。超高倍率按行输出，避免一次占用大内存。",13));
         addField(root,"输出倍率",scale,new String[]{"1 倍 · 同尺寸修复","2 倍","4 倍","8 倍","10 倍","12 倍","16 倍","20 倍"});
-        deepScale=new CheckBox(this);deepScale.setText("二次 AI 重建（更细致，明显较慢；仅全图）");deepScale.setVisibility(View.GONE);root.addView(deepScale);
-        deepScale.setOnCheckedChangeListener((b,on)->updateEstimate());
+        deepField=new LinearLayout(this);deepField.setOrientation(LinearLayout.VERTICAL);deepField.setVisibility(View.GONE);root.addView(deepField);
+        deepScale=new Spinner(this);addField(deepField,"超高倍率重建方式",deepScale,new String[]{
+            "极速 · 4 倍 AI 后放大","智能 · 重点细纹二次 AI（推荐）","完整 · 全图二次 AI（最慢）"});
+        deepScale.setSelection(1);
         noiseField=new LinearLayout(this);noiseField.setOrientation(LinearLayout.VERTICAL);
         noise=new Spinner(this);
         addField(noiseField,"降噪强度",noise,new String[]{"轻微 · 10","适中 · 25","较强 · 50","强 · 75"});
@@ -386,12 +389,12 @@ public final class AiUpscaleActivity extends Activity {
         if(!loaded||dimensions==null||scale==null||sourceMode==null)return;
         int factor=selectedScale();
         if(trial!=null)trial.setText(factor>4?"先试一小块 · 4 倍":"先试一小块");
-        if(deepScale!=null){deepScale.setVisibility(factor>4?View.VISIBLE:View.GONE);deepScale.setEnabled(!working&&!saving&&selection.length==0);}
+        if(deepScale!=null){deepField.setVisibility(factor>4?View.VISIBLE:View.GONE);deepScale.setEnabled(!working&&!saving&&selection.length==0);}
         double ratio=adapted()&&factor<=4?Math.min(1d,1600d/Math.max(width,height)):1d;
         long iw=Math.max(1,Math.round(width*ratio)),ih=Math.max(1,Math.round(height*ratio)),ow=iw*factor,oh=ih*factor;
         if(factor>4){
             dimensions.setText("原图 "+width+" × "+height+"   →   "+ow+" × "+oh+
-                (LargeScaleRenderer.fits(width,height,factor)?(deepScale.isChecked()&&selection.length==0?" · 二次 AI 后输出":" · 4 倍 AI 后精确放大"):" · 超过分块安全上限"));
+                (LargeScaleRenderer.fits(width,height,factor)?(deepScale.getSelectedItemPosition()>0&&selection.length==0?(deepScale.getSelectedItemPosition()==1?" · 智能细纹二次 AI":" · 完整二次 AI"):" · 4 倍 AI 后精确放大"):" · 超过分块安全上限"));
             return;
         }
         dimensions.setText("原图 "+width+" × "+height+"   →   预计 "+ow+" × "+oh+(useFourX()?(guardFits(factor)?" · 独立进程分块":"（超过安全上限，请选较小倍率或省内存模式）"):ow*oh>(streaming()?64_000_000L:32_000_000L)?"（超过安全上限，请降低倍率）":""));
@@ -483,7 +486,8 @@ public final class AiUpscaleActivity extends Activity {
         status.setText("正在读取原图…");updateControls();
         if(useFourX()){
             remember();
-            guarded=new FourXJob(this,worker,source,width,height,amount,area,factor,deepScale.isChecked()&&area.length==0,selected,sigma,new FourXJob.Listener(){
+            final int deepMode=factor>4&&area.length==0&&amount>0?deepScale.getSelectedItemPosition():0;
+            guarded=new FourXJob(this,worker,source,width,height,amount,area,factor,deepMode>0,selected,sigma,new FourXJob.Listener(){
                 @Override public void progress(String text,int done,int total){
                     if(destroyed||cancel||!working)return;
                     status.setText(text);
@@ -499,11 +503,11 @@ public final class AiUpscaleActivity extends Activity {
                     streamedResult=new StreamInfo(width*factor,height*factor,factor,selected,null);
                     streamedFile=png;afterPreview=visual;split=false;showingResult=true;
                     refreshPreview();last.edit().clear().apply();
-                    finishWork(factor+" 倍完成 · "+(factor>4?"分块导出":cpu?"CPU":"GPU")+" · "+(width*factor)+" × "+(height*factor)
+                    finishWork(factor+" 倍完成 · "+(factor>4?(deepMode==1?"智能二次 AI 分块":deepMode==2?"完整二次 AI 分块":"4 倍 AI 后放大"):cpu?"CPU":"GPU")+" · "+(width*factor)+" × "+(height*factor)
                         +(reused>0?" · 已续算 "+reused+" 块":"")+"，可另存 PNG。");
                 }
             });
-            guarded.start(use==Upscaler.Backend.CPU);return;
+            guarded.smartDeep(deepMode==1).start(use==Upscaler.Backend.CPU);return;
         }
         if(streaming){remember();processStream(selected,use,factor,sigma,amount,area);return;}
         worker.execute(()->{

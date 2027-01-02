@@ -954,7 +954,7 @@ public final class AiSmoke extends Instrumentation {
             require((Boolean)member(page,"split")&&((android.view.View)member(page,"quickSave")).isEnabled(),"compare and save");
             Thread.sleep(5400);waitForIdleSync();
             Bitmap screen=getUiAutomation().takeScreenshot();require(screen!=null,"retouch screen");
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.25.0-retouch.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.26.0-retouch.png"))){
                 screen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{screen.recycle();}
             long opened=android.os.SystemClock.elapsedRealtime();
@@ -972,7 +972,7 @@ public final class AiSmoke extends Instrumentation {
             runOnMainSync(()->button(root,"2×"));Thread.sleep(300);waitForIdleSync();
             require((Float)member(viewer,"scale")==2f&&(Integer)member(viewer,"reads")==reads,"2x should reuse pixels");
             Bitmap zoomScreen=getUiAutomation().takeScreenshot();
-            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.25.0-zoom.png"))){
+            try(FileOutputStream out=new FileOutputStream(new File(c.getExternalFilesDir(null),"FlipYear-v2.26.0-zoom.png"))){
                 zoomScreen.compress(Bitmap.CompressFormat.PNG,100,out);
             }finally{zoomScreen.recycle();}
             runOnMainSync(()->button(root,"4×"));Thread.sleep(120);waitForIdleSync();
@@ -1014,6 +1014,42 @@ public final class AiSmoke extends Instrumentation {
             require(Arrays.equals(original,java.nio.file.Files.readAllBytes(src.toPath())),"original bytes changed");
             android.util.Log.i("FlipYearAiSmoke","RETOUCH_PASS one click, original bytes, exposure, mask, strength, preview, stream parity and compare");
         }finally{runOnMainSync(page::finish);src.delete();}
+    }
+
+    // Very small source exercises the smart second-stage worker, exact-size PNG,
+    // and automatic engine setting without making CI run a huge photograph.
+    private void smartHugeSmoke()throws Exception{
+        android.content.Context c=getTargetContext();String pkg=c.getPackageName(),id="local-photo-"+UUID.randomUUID();
+        File folder=new File(c.getFilesDir(),"album-videos");folder.mkdirs();File source=new File(folder,id+".bin");
+        int w=48,h=36;Bitmap chart=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        try{
+            int[] p=new int[w*h];for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                int q=x<24?200+(int)(15*Math.sin(x*1.6)+8*Math.cos(y*1.2)):160;
+                p[y*w+x]=0xff000000|q*65793;
+            }
+            chart.setPixels(p,0,w,0,0,w,h);
+            try(FileOutputStream out=new FileOutputStream(source)){require(chart.compress(Bitmap.CompressFormat.PNG,100,out),"smart chart");}
+        }finally{chart.recycle();}
+        byte[] original=java.nio.file.Files.readAllBytes(source.toPath());
+        Activity page=startActivitySync(new Intent().setClassName(pkg,pkg+".AiUpscaleActivity")
+            .putExtra("source",id).putExtra("hugeDefault",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            for(int i=0;i<400&&!(Boolean)member(page,"loaded");i++){Thread.sleep(40);waitForIdleSync();}
+            require((Boolean)member(page,"loaded"),"smart source loading");
+            require(((android.widget.Spinner)member(page,"deepScale")).getSelectedItemPosition()==1,"smart mode default");
+            runOnMainSync(()->{
+                ((android.widget.Spinner)member(page,"backend")).setSelection(1);
+                ((android.widget.Button)member(page,"start")).performClick();
+            });
+            for(int i=0;i<3000&&member(page,"streamedResult")==null;i++){Thread.sleep(40);waitForIdleSync();}
+            Object result=member(page,"streamedResult");
+            require(result!=null&&(Integer)member(result,"width")==w*8&&(Integer)member(result,"height")==h*8,
+                "smart huge worker "+((android.widget.TextView)member(page,"status")).getText());
+            Bitmap png=BitmapFactory.decodeFile(((File)member(page,"streamedFile")).getPath());
+            require(png!=null&&png.getWidth()==w*8&&png.getHeight()==h*8,"smart huge dimensions");
+            png.recycle();require(Arrays.equals(original,java.nio.file.Files.readAllBytes(source.toPath())),"smart original changed");
+            android.util.Log.i("FlipYearAiSmoke","SMART_HUGE_8X_PASS");
+        }finally{runOnMainSync(page::finish);source.delete();waitForIdleSync();}
     }
 
     // Run real packaged ONNX graphs in the target app's classloader and verify non-destructive outputs.
@@ -1092,6 +1128,7 @@ public final class AiSmoke extends Instrumentation {
             rotationUi();
             nativeProbe(sdk);
             retouchUi(sdk);
+            smartHugeSmoke();
             Bitmap small=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);small.eraseColor(0xff8a6245);
             try{
                 for(Upscaler.Model model:new Upscaler.Model[]{Upscaler.Model.FAST_PHOTO,Upscaler.Model.ANIME,Upscaler.Model.PORTRAIT}){
